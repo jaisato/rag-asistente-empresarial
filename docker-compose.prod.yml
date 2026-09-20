@@ -1,0 +1,54 @@
+# Entorno de PRODUCCION en el VPS de netcup.
+# La imagen se descarga de GHCR (publicada por GitHub Actions); no se construye en el servidor.
+services:
+  api:
+    image: ghcr.io/${GITHUB_OWNER:?definir}/rag-asistente-empresarial:${TAG:-latest}
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      RAG_ENVIRONMENT: production
+      RAG_LOG_LEVEL: INFO
+      RAG_EMBEDDING_BACKEND: fastembed
+      RAG_VECTOR_BACKEND: qdrant
+      RAG_QDRANT_URL: http://qdrant:6333
+      RAG_LLM_BACKEND: ${RAG_LLM_BACKEND:-extractive}
+      RAG_OLLAMA_URL: http://ollama:11434
+      RAG_OPENAI_API_KEY: ${RAG_OPENAI_API_KEY:-}
+    volumes:
+      - fastembed-cache:/data/fastembed
+    depends_on:
+      - qdrant
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    deploy:
+      resources:
+        limits: { memory: 2g }
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # Reverse proxy con TLS. Escucha solo en la IP de la VPN (red privada).
+  caddy:
+    image: caddy:2.8
+    ports:
+      - "${VPN_BIND_IP:-0.0.0.0}:443:443"
+      - "${VPN_BIND_IP:-0.0.0.0}:80:80"
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  qdrant-data:
+  fastembed-cache:
+  caddy-data:

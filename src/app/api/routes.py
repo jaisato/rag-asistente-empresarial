@@ -1,0 +1,72 @@
+"""Endpoints HTTP de la API."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request, UploadFile
+
+from app import __version__
+from app.core.loaders import UnsupportedFormatError, extract_text
+from app.core.rag import RagService
+from app.schemas import (
+    AskRequest,
+    AskResponse,
+    HealthResponse,
+    IngestResponse,
+    SourceChunk,
+    StatsResponse,
+)
+
+router = APIRouter()
+
+
+def _rag(request: Request) -> RagService:
+    return request.app.state.rag
+
+
+@router.get("/health", response_model=HealthResponse, tags=["sistema"])
+def health(request: Request) -> HealthResponse:
+    settings = request.app.state.settings
+    return HealthResponse(status="ok", version=__version__, environment=settings.environment)
+
+
+@router.get("/stats", response_model=StatsResponse, tags=["sistema"])
+def stats(request: Request) -> StatsResponse:
+    settings = request.app.state.settings
+    return StatsResponse(
+        chunks_total=_rag(request).store.count(),
+        vector_backend=settings.vector_backend,
+        embedding_backend=settings.embedding_backend,
+    )
+
+
+@router.post("/ingest", response_model=IngestResponse, status_code=201, tags=["rag"])
+async def ingest(request: Request, file: UploadFile) -> IngestResponse:
+    settings = request.app.state.settings
+    content = await file.read()
+    max_bytes = settings.max_upload_mb * 1024 * 1024
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=413, detail=f"Fichero > {settings.max_upload_mb} MB")
+    filename = file.filename or "documento.txt"
+    try:
+        text = extract_text(filename, content)
+    except UnsupportedFormatError as exc:
+        raise HTTPException(status_code=415, detail=str(exc)) from exc
+    if not text.strip():
+        raise HTTPException(status_code=422, detail="El documento no contiene texto extraible")
+    document_id, n_chunks = _rag(request).ingest_text(filename, text)
+    return IngestResponse(document_id=document_id, filename=filename, chunks_indexed=n_chunks)
+
+
+@router.post("/ask", response_model=AskResponse, tags=["rag"])
+def ask(request: Request, body: AskRequest) -> AskResponse:
+    result = _rag(request).ask(body.question, top_k=body.top_k)
+    sources = [
+        SourceChunk(
+            document=str(h.metadata.get("document", "desconocido")),
+            chunk_index=int(h.metadata.get("chunk_index", 0)),
+            score=round(h.score, 4),
+            snippet=h.text[:240],
+        )
+        for h in result.hits
+    ]
+    return AskResponse(answer=result.answer, sources=sources, llm_backend=result.llm_backend)

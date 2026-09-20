@@ -1,0 +1,44 @@
+# Entorno LOCAL de desarrollo: API + Qdrant (+ Ollama opcional con --profile llm)
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      RAG_ENVIRONMENT: local
+      RAG_EMBEDDING_BACKEND: fastembed
+      RAG_VECTOR_BACKEND: qdrant
+      RAG_QDRANT_URL: http://qdrant:6333
+      # Por defecto "extractive" para funcionar sin GPU ni claves.
+      # Cambia a "ollama" (con --profile llm) o "openai" (con RAG_OPENAI_API_KEY).
+      RAG_LLM_BACKEND: ${RAG_LLM_BACKEND:-extractive}
+      RAG_OLLAMA_URL: http://ollama:11434
+      RAG_OPENAI_API_KEY: ${RAG_OPENAI_API_KEY:-}
+    volumes:
+      - fastembed-cache:/data/fastembed
+    depends_on:
+      qdrant:
+        condition: service_started
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["llm"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  qdrant-data:
+  fastembed-cache:
+  ollama-models:
