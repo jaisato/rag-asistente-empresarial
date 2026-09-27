@@ -48,3 +48,52 @@ def test_stats(client):
     resp = client.get("/stats")
     assert resp.status_code == 200
     assert resp.json()["vector_backend"] == "memory"
+
+
+def _pdf_con_texto(texto: str) -> bytes:
+    """PDF minimo de una pagina con `texto` (fuente Helvetica), con tabla xref valida."""
+    stream = f"BT /F1 12 Tf 72 720 Td ({texto}) Tj ET".encode()
+    objetos = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for n, obj in enumerate(objetos, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{n} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += f"xref\n0 {len(objetos) + 1}\n0000000000 65535 f \n".encode()
+    pdf += b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    pdf += f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\n".encode()
+    pdf += f"startxref\n{xref}\n%%EOF\n".encode()
+    return pdf
+
+
+def test_ingest_pdf_extrae_texto(client):
+    pdf = _pdf_con_texto("El comite de seguridad se reune cada martes")
+    resp = client.post("/ingest", files={"file": ("comite.pdf", io.BytesIO(pdf))})
+    assert resp.status_code == 201
+    assert resp.json()["chunks_indexed"] == 1
+
+
+def test_ingest_pdf_corrupto_422(client):
+    resp = client.post("/ingest", files={"file": ("roto.pdf", io.BytesIO(b"%PDF-1.4 basura"))})
+    assert resp.status_code == 422
+
+
+def test_ingest_fichero_mayor_que_el_limite_413():
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(environment="test", vector_backend="memory", max_upload_mb=1)
+    with TestClient(create_app(settings)) as c:
+        payload = b"a" * (1024 * 1024 + 1)
+        resp = c.post("/ingest", files={"file": ("grande.txt", io.BytesIO(payload))})
+    assert resp.status_code == 413
