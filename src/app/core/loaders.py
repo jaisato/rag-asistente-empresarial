@@ -10,6 +10,10 @@ class UnsupportedFormatError(ValueError):
     pass
 
 
+class DocumentParseError(ValueError):
+    """El fichero tiene una extension soportada pero su contenido no se puede leer."""
+
+
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".pdf"}
 
 
@@ -26,7 +30,11 @@ def extract_text(filename: str, content: bytes) -> str:
 
 def _extract_pdf(content: bytes) -> str:
     from pypdf import PdfReader  # import perezoso
+    from pypdf.errors import PyPdfError
 
-    reader = PdfReader(io.BytesIO(content))
-    pages = [page.extract_text() or "" for page in reader.pages]
+    try:
+        reader = PdfReader(io.BytesIO(content))
+        pages = [page.extract_text() or "" for page in reader.pages]
+    except PyPdfError as exc:  # PDF corrupto, truncado o cifrado
+        raise DocumentParseError(f"PDF no valido o ilegible: {exc}") from exc
     return "\n\n".join(pages)
