@@ -119,7 +119,7 @@ Cobertura funcional: chunking (límites, solape, índices), embeddings (dimensi�
 
 ## 🔁 CI/CD (GitHub Actions)
 
-- **`ci.yml`** — en cada push/PR: `ruff` + `pytest` + build de validación de la imagen Docker (con caché de capas en GHA).
+- **`ci.yml`** — en cada push/PR invoca el workflow reutilizable [`python-ci`](https://github.com/jaisato/.github/blob/main/.github/workflows/python-ci.yml) de `jaisato/.github`: `ruff` + `pytest` + build de validación de la imagen Docker (con caché de capas en GHA). El fichero solo contiene las entradas propias del repo (versión de Python, comando de instalación, flags).
 - **`deploy.yml`** — al crear un tag `vX.Y.Z`: construye la imagen, la publica en **GHCR** (`ghcr.io/<owner>/rag-asistente-empresarial` con tags `semver`, `sha` y `latest`), levanta un túnel **WireGuard** hacia la red privada, entra por SSH al VPS de **netcup** y ejecuta `deploy/scripts/deploy.sh` (pull + up + smoke test + registro de tag para rollback).
 
 ## 🏭 Despliegue a producción (VPS netcup + VPN privada)
