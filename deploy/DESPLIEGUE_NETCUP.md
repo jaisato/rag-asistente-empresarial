@@ -108,6 +108,7 @@ Configura en *Settings -> Secrets and variables -> Actions*:
 | `DEPLOY_HOST`     | IP del VPS dentro de la VPN (p. ej. `10.8.0.1`)                   |
 | `DEPLOY_USER`     | `deploy`                                                          |
 | `DEPLOY_SSH_KEY`  | Clave privada ed25519 cuyo par publico esta en el VPS             |
+| `DEPLOY_KNOWN_HOSTS` | Opcional (recomendado): salida de `ssh-keyscan -H <IP VPN>` hecha una vez desde una red de confianza; sin el, la clave de host no se verifica |
 | `RAG_OPENAI_API_KEY` u otros del proyecto | Solo si aplica                            |
 
 > Alternativa recomendada si prefieres no abrir WireGuard a los runners
