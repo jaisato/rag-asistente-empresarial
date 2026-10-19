@@ -6,7 +6,13 @@ from fastapi import APIRouter, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app import __version__
-from app.core.loaders import DocumentParseError, UnsupportedFormatError, extract_text
+from app.core.loaders import (
+    DocumentParseError,
+    UnsupportedFormatError,
+    extract_text,
+    is_supported,
+    unsupported_error,
+)
 from app.core.rag import RagService
 from app.schemas import (
     AskRequest,
@@ -43,11 +49,15 @@ def stats(request: Request) -> StatsResponse:
 @router.post("/ingest", response_model=IngestResponse, status_code=201, tags=["rag"])
 async def ingest(request: Request, file: UploadFile) -> IngestResponse:
     settings = request.app.state.settings
+    filename = file.filename or "documento.txt"
+    # El formato se comprueba antes de leer el cuerpo: rechazar un .exe no
+    # deberia costar primero almacenarlo entero.
+    if not is_supported(filename):
+        raise HTTPException(status_code=415, detail=str(unsupported_error(filename)))
     max_bytes = settings.max_upload_mb * 1024 * 1024
     content = await file.read(max_bytes + 1)  # nunca carga en memoria mas del limite
     if len(content) > max_bytes:
         raise HTTPException(status_code=413, detail=f"Fichero > {settings.max_upload_mb} MB")
-    filename = file.filename or "documento.txt"
     # Extraer el PDF, calcular embeddings e indexar es bloqueante (CPU y E/S sincrona):
     # se ejecuta en el threadpool para no congelar el event loop ni el resto de peticiones.
     try:

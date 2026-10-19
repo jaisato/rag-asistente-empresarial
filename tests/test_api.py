@@ -97,3 +97,10 @@ def test_ingest_fichero_mayor_que_el_limite_413():
         payload = b"a" * (1024 * 1024 + 1)
         resp = c.post("/ingest", files={"file": ("grande.txt", io.BytesIO(payload))})
     assert resp.status_code == 413
+
+
+def test_ingest_rechaza_formato_antes_de_leer_el_cuerpo(client):
+    """Un formato no soportado se corta por la extension, sin recorrer el cuerpo."""
+    big = io.BytesIO(b"x" * (2 * 1024 * 1024))
+    resp = client.post("/ingest", files={"file": ("payload.exe", big)})
+    assert resp.status_code == 415

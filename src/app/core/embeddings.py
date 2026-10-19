@@ -29,7 +29,10 @@ class HashingEmbedder:
         for text in texts:
             vec = [0.0] * self.dim
             for token in re.findall(r"\w+", text.lower(), flags=re.UNICODE):
-                digest = hashlib.md5(token.encode("utf-8")).hexdigest()
+                # usedforsecurity=False: es el "hashing trick", no un resumen
+                # criptografico. Sin esta marca, un host en modo FIPS aborta al
+                # instanciar md5 y el backend offline deja de arrancar.
+                digest = hashlib.md5(token.encode("utf-8"), usedforsecurity=False).hexdigest()
                 vec[int(digest, 16) % self.dim] += 1.0
             norm = math.sqrt(sum(x * x for x in vec)) or 1.0
             vectors.append([x / norm for x in vec])
