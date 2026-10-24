@@ -38,11 +38,12 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     llm_timeout_s: float = 60.0
 
-    # --- Parametros RAG ---
+    # --- Parametros RAG y Seguridad ---
     chunk_size: int = 800
     chunk_overlap: int = 120
     top_k: int = 4
     max_upload_mb: int = 20
+    api_key: str | None = None
 
 
 @lru_cache

@@ -48,7 +48,7 @@ class RagService:
 
     def ingest_text(self, filename: str, text: str) -> tuple[str, int]:
         """Trocea, vectoriza e indexa un documento. Devuelve (document_id, n_chunks)."""
-        document_id = str(uuid.uuid4())
+        document_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"doc:{filename}"))
         chunks = chunk_text(text, self.settings.chunk_size, self.settings.chunk_overlap)
         if not chunks:
             return document_id, 0
@@ -62,6 +62,8 @@ class RagService:
             }
             for c in chunks
         ]
+        if hasattr(self.store, "delete_by_document"):
+            self.store.delete_by_document(filename)
         self.store.upsert(vectors, payloads)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
