@@ -130,3 +130,29 @@ def test_autenticacion_por_api_key_en_endpoints_rag():
         assert c.get("/stats").status_code == 401
         assert c.post("/ask", json={"question": "horario de soporte"}).status_code == 401
         assert c.get("/stats", headers={"X-API-Key": "clave-rag"}).status_code == 200
+
+
+def test_api_key_no_ascii_es_401_y_no_500():
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(environment="prod", vector_backend="memory", api_key="clave-ñ")
+    with TestClient(create_app(settings)) as c:
+        # Cabecera con bytes no ASCII (latin-1) distinta de la clave: 401.
+        otra = "clave-\xe9".encode("latin-1")
+        assert c.get("/stats", headers={"X-API-Key": otra}).status_code == 401
+        # La misma clave enviada en UTF-8 se acepta.
+        assert c.get("/stats", headers={"X-API-Key": "clave-ñ".encode()}).status_code == 200
+
+
+def test_fallo_del_backend_llm_devuelve_502(client):
+    import httpx
+
+    def boom(*_args, **_kwargs):
+        raise httpx.ConnectError("sin conexion")
+
+    client.app.state.rag.llm.generate = boom
+    r = client.post("/ask", json={"question": "horario de soporte"})
+    assert r.status_code == 502
