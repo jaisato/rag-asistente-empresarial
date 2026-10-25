@@ -7,6 +7,7 @@ services:
       - "127.0.0.1:8000:8000"
     environment:
       RAG_ENVIRONMENT: production
+      RAG_API_KEY: ${RAG_API_KEY:?definir}
       RAG_LOG_LEVEL: INFO
       RAG_EMBEDDING_BACKEND: fastembed
       RAG_VECTOR_BACKEND: qdrant
