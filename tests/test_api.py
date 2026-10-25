@@ -104,3 +104,29 @@ def test_ingest_rechaza_formato_antes_de_leer_el_cuerpo(client):
     big = io.BytesIO(b"x" * (2 * 1024 * 1024))
     resp = client.post("/ingest", files={"file": ("payload.exe", big)})
     assert resp.status_code == 415
+
+
+def test_reingestar_mismo_documento_no_duplica_chunks(client):
+    content = b"Politica de vacaciones: cada empleado dispone de 23 dias laborables al ano."
+    r1 = client.post("/ingest", files={"file": ("vacaciones.md", io.BytesIO(content))})
+    assert r1.status_code == 201
+    total_inicial = client.get("/stats").json()["chunks_total"]
+
+    r2 = client.post("/ingest", files={"file": ("vacaciones.md", io.BytesIO(content))})
+    assert r2.status_code == 201
+    assert r1.json()["document_id"] == r2.json()["document_id"]
+    assert client.get("/stats").json()["chunks_total"] == total_inicial
+
+
+def test_autenticacion_por_api_key_en_endpoints_rag():
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(environment="prod", vector_backend="memory", api_key="clave-rag")
+    with TestClient(create_app(settings)) as c:
+        assert c.get("/health").status_code == 200
+        assert c.get("/stats").status_code == 401
+        assert c.post("/ask", json={"question": "horario de soporte"}).status_code == 401
+        assert c.get("/stats", headers={"X-API-Key": "clave-rag"}).status_code == 200

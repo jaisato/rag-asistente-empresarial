@@ -19,9 +19,19 @@ class SearchHit:
 class VectorStore(Protocol):
     def upsert(self, vectors: list[list[float]], payloads: list[dict[str, Any]]) -> list[str]: ...
 
+    def delete_by_document(self, document: str) -> None: ...
+
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]: ...
 
     def count(self) -> int: ...
+
+
+def _point_id(payload: dict[str, Any], index: int) -> str:
+    doc = payload.get("document")
+    chunk_idx = payload.get("chunk_index", index)
+    if doc:
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{doc}:{chunk_idx}"))
+    return str(uuid.uuid4())
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -39,11 +49,29 @@ class InMemoryStore:
     _payloads: list[dict[str, Any]] = field(default_factory=list)
     _ids: list[str] = field(default_factory=list)
 
+    def delete_by_document(self, document: str) -> None:
+        kept = [
+            (i, v, p)
+            for i, v, p in zip(self._ids, self._vectors, self._payloads, strict=False)
+            if p.get("document") != document
+        ]
+        self._ids = [item[0] for item in kept]
+        self._vectors = [item[1] for item in kept]
+        self._payloads = [item[2] for item in kept]
+
     def upsert(self, vectors: list[list[float]], payloads: list[dict[str, Any]]) -> list[str]:
-        ids = [str(uuid.uuid4()) for _ in vectors]
-        self._vectors.extend(vectors)
-        self._payloads.extend(payloads)
-        self._ids.extend(ids)
+        ids = [_point_id(p, idx) for idx, p in enumerate(payloads)]
+        existing = {point_id: pos for pos, point_id in enumerate(self._ids)}
+        for point_id, vec, payload in zip(ids, vectors, payloads, strict=False):
+            if point_id in existing:
+                pos = existing[point_id]
+                self._vectors[pos] = vec
+                self._payloads[pos] = payload
+            else:
+                existing[point_id] = len(self._ids)
+                self._ids.append(point_id)
+                self._vectors.append(vec)
+                self._payloads.append(payload)
         return ids
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
@@ -73,10 +101,22 @@ class QdrantStore:
                 vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
             )
 
+    def delete_by_document(self, document: str) -> None:
+        from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
+
+        self._client.delete(
+            collection_name=self._collection,
+            points_selector=FilterSelector(
+                filter=Filter(
+                    must=[FieldCondition(key="document", match=MatchValue(value=document))]
+                )
+            ),
+        )
+
     def upsert(self, vectors: list[list[float]], payloads: list[dict[str, Any]]) -> list[str]:
         from qdrant_client.models import PointStruct
 
-        ids = [str(uuid.uuid4()) for _ in vectors]
+        ids = [_point_id(p, idx) for idx, p in enumerate(payloads)]
         points = [
             PointStruct(id=i, vector=v, payload=p)
             for i, v, p in zip(ids, vectors, payloads, strict=False)

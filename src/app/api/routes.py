@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, UploadFile
+import hmac
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from app import __version__
@@ -30,13 +32,34 @@ def _rag(request: Request) -> RagService:
     return request.app.state.rag
 
 
+def require_api_key(
+    request: Request,
+    x_api_key: str | None = Header(default=None, alias="X-API-Key"),
+) -> None:
+    settings = request.app.state.settings
+    expected = settings.api_key
+    if not expected:
+        if settings.environment.lower() in {"prod", "production"}:
+            raise HTTPException(
+                status_code=503, detail="RAG_API_KEY no configurada en produccion"
+            )
+        return
+    if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        raise HTTPException(status_code=401, detail="API key invalida o ausente")
+
+
 @router.get("/health", response_model=HealthResponse, tags=["sistema"])
 def health(request: Request) -> HealthResponse:
     settings = request.app.state.settings
     return HealthResponse(status="ok", version=__version__, environment=settings.environment)
 
 
-@router.get("/stats", response_model=StatsResponse, tags=["sistema"])
+@router.get(
+    "/stats",
+    response_model=StatsResponse,
+    tags=["sistema"],
+    dependencies=[Depends(require_api_key)],
+)
 def stats(request: Request) -> StatsResponse:
     settings = request.app.state.settings
     return StatsResponse(
@@ -46,7 +69,13 @@ def stats(request: Request) -> StatsResponse:
     )
 
 
-@router.post("/ingest", response_model=IngestResponse, status_code=201, tags=["rag"])
+@router.post(
+    "/ingest",
+    response_model=IngestResponse,
+    status_code=201,
+    tags=["rag"],
+    dependencies=[Depends(require_api_key)],
+)
 async def ingest(request: Request, file: UploadFile) -> IngestResponse:
     settings = request.app.state.settings
     filename = file.filename or "documento.txt"
@@ -72,7 +101,12 @@ async def ingest(request: Request, file: UploadFile) -> IngestResponse:
     return IngestResponse(document_id=document_id, filename=filename, chunks_indexed=n_chunks)
 
 
-@router.post("/ask", response_model=AskResponse, tags=["rag"])
+@router.post(
+    "/ask",
+    response_model=AskResponse,
+    tags=["rag"],
+    dependencies=[Depends(require_api_key)],
+)
 def ask(request: Request, body: AskRequest) -> AskResponse:
     result = _rag(request).ask(body.question, top_k=body.top_k)
     sources = [
