@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hmac
+import logging
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFile
 from starlette.concurrency import run_in_threadpool
 
@@ -25,6 +27,7 @@ from app.schemas import (
     StatsResponse,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -44,8 +47,19 @@ def require_api_key(
                 status_code=503, detail="RAG_API_KEY no configurada en produccion"
             )
         return
-    if not x_api_key or not hmac.compare_digest(x_api_key, expected):
+    if not x_api_key or not _key_matches(x_api_key, expected):
         raise HTTPException(status_code=401, detail="API key invalida o ausente")
+
+
+def _key_matches(received: str, expected: str) -> bool:
+    # hmac.compare_digest(str, str) lanza TypeError si alguno no es ASCII (500 en
+    # vez de 401). Starlette decodifica las cabeceras como latin-1: encode("latin-1")
+    # recupera los bytes enviados, que se comparan con la clave en UTF-8.
+    try:
+        raw = received.encode("latin-1")
+    except UnicodeEncodeError:
+        return False
+    return hmac.compare_digest(raw, expected.encode("utf-8"))
 
 
 @router.get("/health", response_model=HealthResponse, tags=["sistema"])
@@ -108,7 +122,13 @@ async def ingest(request: Request, file: UploadFile) -> IngestResponse:
     dependencies=[Depends(require_api_key)],
 )
 def ask(request: Request, body: AskRequest) -> AskResponse:
-    result = _rag(request).ask(body.question, top_k=body.top_k)
+    try:
+        result = _rag(request).ask(body.question, top_k=body.top_k)
+    except httpx.HTTPError as exc:
+        # Ollama/OpenAI caido, timeout o 4xx/5xx del proveedor: es un fallo de una
+        # dependencia (502), no un error interno sin tratar (500 con traza).
+        logger.warning("Fallo del backend LLM: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="El backend LLM no esta disponible") from exc
     sources = [
         SourceChunk(
             document=str(h.metadata.get("document", "desconocido")),
