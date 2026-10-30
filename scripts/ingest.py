@@ -2,6 +2,11 @@
 
 Uso:
     python scripts/ingest.py --api http://localhost:8000 --dir data/samples
+
+Cada fichero se envia con su ruta relativa al directorio (`rrhh/readme.md`, no solo
+`readme.md`): ese nombre es la identidad del documento en el indice y reingestarlo
+reemplaza sus chunks, asi que dos ficheros homonimos de carpetas distintas no deben
+pisarse entre si.
 """
 
 from __future__ import annotations
@@ -15,6 +20,16 @@ import httpx
 SUPPORTED = {".txt", ".md", ".pdf"}
 
 
+def listar_documentos(base: Path | str) -> list[tuple[str, Path]]:
+    """Devuelve (nombre relativo en formato POSIX, ruta) de cada documento soportado."""
+    base = Path(base)
+    return sorted(
+        (path.relative_to(base).as_posix(), path)
+        for path in base.rglob("*")
+        if path.is_file() and path.suffix.lower() in SUPPORTED
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Ingesta masiva de documentos")
     parser.add_argument("--api", default="http://localhost:8000")
@@ -22,20 +37,20 @@ def main() -> None:
     parser.add_argument("--api-key", default=os.getenv("RAG_API_KEY", ""))
     args = parser.parse_args()
 
-    files = [p for p in Path(args.dir).rglob("*") if p.suffix.lower() in SUPPORTED]
-    if not files:
+    documentos = listar_documentos(args.dir)
+    if not documentos:
         print(f"No hay documentos soportados en {args.dir}")
         return
     headers = {"X-API-Key": args.api_key} if args.api_key else None
     with httpx.Client(timeout=120, headers=headers) as client:
-        for path in files:
+        for nombre, path in documentos:
             resp = client.post(
                 f"{args.api}/ingest",
-                files={"file": (path.name, path.read_bytes())},
+                files={"file": (nombre, path.read_bytes())},
             )
             resp.raise_for_status()
             data = resp.json()
-            print(f"[OK] {path.name}: {data['chunks_indexed']} chunks")
+            print(f"[OK] {nombre}: {data['chunks_indexed']} chunks")
 
 
 if __name__ == "__main__":
