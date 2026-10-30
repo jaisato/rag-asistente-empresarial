@@ -73,6 +73,8 @@ curl -X POST http://localhost:8000/ask \
   -d '{"question": "¿Cuántos días presenciales exige la política de teletrabajo?"}'
 ```
 
+El nombre con el que se indexa cada documento es su ruta relativa al directorio (`rrhh/readme.md`): esa ruta es su identidad en el índice, así que volver a ingerirlo reemplaza sus chunks (también si la versión nueva tiene menos) y dos ficheros homónimos de carpetas distintas no se pisan. Por la API (`POST /ingest`) la identidad es el `filename` que envíes.
+
 Respuesta (ejemplo):
 
 ```json

@@ -118,6 +118,22 @@ def test_reingestar_mismo_documento_no_duplica_chunks(client):
     assert client.get("/stats").json()["chunks_total"] == total_inicial
 
 
+def test_reingestar_una_version_mas_corta_elimina_los_chunks_sobrantes(client):
+    largo = ("Politica de vacaciones: 23 dias laborables al ano. " * 400).encode()
+    r1 = client.post("/ingest", files={"file": ("vacaciones.md", io.BytesIO(largo))})
+    assert r1.status_code == 201
+    chunks_largo = r1.json()["chunks_indexed"]
+    assert chunks_largo > 1
+    antes = client.get("/stats").json()["chunks_total"]
+
+    corto = b"Politica de vacaciones: 23 dias laborables al ano."
+    r2 = client.post("/ingest", files={"file": ("vacaciones.md", io.BytesIO(corto))})
+    assert r2.status_code == 201
+    assert r2.json()["chunks_indexed"] == 1
+    # La version nueva sustituye a la anterior entera: no quedan chunks huerfanos
+    assert client.get("/stats").json()["chunks_total"] == antes - chunks_largo + 1
+
+
 def test_autenticacion_por_api_key_en_endpoints_rag():
     from fastapi.testclient import TestClient
 
