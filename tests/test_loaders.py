@@ -1,0 +1,30 @@
+import pytest
+
+from app.core.loaders import DocumentParseError, extract_text
+
+
+def test_txt_utf8_se_lee_tal_cual():
+    assert extract_text("a.txt", "Política de teletrabajo: año".encode()) == (
+        "Política de teletrabajo: año"
+    )
+
+
+def test_txt_utf8_con_bom_no_deja_el_bom():
+    assert extract_text("a.md", b"\xef\xbb\xbf# T\xc3\xadtulo") == "# Título"
+
+
+def test_txt_windows_1252_conserva_tildes_y_enies():
+    contenido = "Política de compañía: el año fiscal".encode("cp1252")
+    assert extract_text("antiguo.txt", contenido) == "Política de compañía: el año fiscal"
+
+
+def test_pdf_con_error_no_envuelto_por_pypdf_es_parse_error(monkeypatch):
+    pypdf = pytest.importorskip("pypdf")
+
+    class _Roto:
+        def __init__(self, *_args, **_kwargs):
+            raise KeyError("/Root")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Roto)
+    with pytest.raises(DocumentParseError, match="KeyError"):
+        extract_text("roto.pdf", b"%PDF-1.4")
