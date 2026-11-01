@@ -1,3 +1,5 @@
 -r requirements.txt
 pytest>=8.2
 ruff>=0.5
+# starlette.testclient prefiere httpx2 y, con solo httpx, avisa de que esta obsoleto.
+httpx2>=2.12,<3.0
