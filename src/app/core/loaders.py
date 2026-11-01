@@ -36,10 +36,25 @@ def unsupported_error(filename: str) -> UnsupportedFormatError:
 def extract_text(filename: str, content: bytes) -> str:
     ext = Path(filename).suffix.lower()
     if ext in {".txt", ".md"}:
-        return content.decode("utf-8", errors="replace")
+        return _decode_text(content)
     if ext == ".pdf":
         return _extract_pdf(content)
     raise unsupported_error(filename)
+
+
+def _decode_text(content: bytes) -> str:
+    """UTF-8 (con o sin BOM) y, si no lo es, Windows-1252.
+
+    Con `decode("utf-8", errors="replace")` un .txt guardado en Windows-1252 /
+    Latin-1 -lo habitual en documentos internos antiguos en espanol- perdia cada
+    tilde y cada enie («política» -> «pol�tica»): el texto indexado ya no
+    coincidia con las preguntas. El BOM de UTF-8 tampoco debe acabar en el
+    primer fragmento.
+    """
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return content.decode("cp1252", errors="replace")
 
 
 def _extract_pdf(content: bytes) -> str:
@@ -51,4 +66,9 @@ def _extract_pdf(content: bytes) -> str:
         pages = [page.extract_text() or "" for page in reader.pages]
     except PyPdfError as exc:  # PDF corrupto, truncado o cifrado
         raise DocumentParseError(f"PDF no valido o ilegible: {exc}") from exc
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
+        # pypdf no envuelve todos sus fallos con un PDF malformado (diccionarios
+        # sin la clave esperada, tipos inesperados, referencias circulares...):
+        # sin esto un fichero de un usuario acababa en un 500 en vez de un 422.
+        raise DocumentParseError(f"PDF no valido o ilegible ({type(exc).__name__})") from exc
     return "\n\n".join(pages)
