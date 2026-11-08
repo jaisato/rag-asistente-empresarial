@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, UploadFi
 from starlette.concurrency import run_in_threadpool
 
 from app import __version__
+from app.core.llm import LLMResponseError
 from app.core.loaders import (
     DocumentParseError,
     UnsupportedFormatError,
@@ -124,9 +125,10 @@ async def ingest(request: Request, file: UploadFile) -> IngestResponse:
 def ask(request: Request, body: AskRequest) -> AskResponse:
     try:
         result = _rag(request).ask(body.question, top_k=body.top_k)
-    except httpx.HTTPError as exc:
-        # Ollama/OpenAI caido, timeout o 4xx/5xx del proveedor: es un fallo de una
-        # dependencia (502), no un error interno sin tratar (500 con traza).
+    except (httpx.HTTPError, LLMResponseError) as exc:
+        # Ollama/OpenAI caido, timeout, 4xx/5xx del proveedor o una respuesta sin
+        # texto utilizable: es un fallo de una dependencia (502), no un error
+        # interno sin tratar (500 con traza).
         logger.warning("Fallo del backend LLM: %s", type(exc).__name__)
         raise HTTPException(status_code=502, detail="El backend LLM no esta disponible") from exc
     sources = [
