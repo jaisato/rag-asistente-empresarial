@@ -50,11 +50,23 @@ def _decode_text(content: bytes) -> str:
     tilde y cada enie («política» -> «pol�tica»): el texto indexado ya no
     coincidia con las preguntas. El BOM de UTF-8 tampoco debe acabar en el
     primer fragmento.
+
+    Un UTF-8 con algun byte suelto invalido (ficheros concatenados, una copia
+    truncada) se sigue leyendo como UTF-8 y solo se sustituye ese byte: antes se
+    reinterpretaba entero como Windows-1252 y cada tilde valida pasaba a ser
+    mojibake («política» -> «polÃ­tica»). Se usa Windows-1252 cuando los
+    caracteres no ASCII validos no superan a los invalidos.
     """
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
-        return content.decode("cp1252", errors="replace")
+        pass
+    as_utf8 = content.decode("utf-8-sig", errors="replace")
+    invalid = as_utf8.count("\ufffd")
+    valid_non_ascii = sum(1 for ch in as_utf8 if ord(ch) > 127) - invalid
+    if valid_non_ascii > invalid:
+        return as_utf8
+    return content.decode("cp1252", errors="replace")
 
 
 def _extract_pdf(content: bytes) -> str:

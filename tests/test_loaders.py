@@ -28,3 +28,11 @@ def test_pdf_con_error_no_envuelto_por_pypdf_es_parse_error(monkeypatch):
     monkeypatch.setattr(pypdf, "PdfReader", _Roto)
     with pytest.raises(DocumentParseError, match="KeyError"):
         extract_text("roto.pdf", b"%PDF-1.4")
+
+
+def test_txt_utf8_con_un_byte_invalido_no_se_lee_como_cp1252():
+    from app.core.loaders import extract_text
+
+    contenido = "Política de compañía: el año fiscal".encode() + b" \xff fin"
+    # Antes todo el fichero pasaba a cp1252: «PolÃ­tica de compaÃ±Ã­a...».
+    assert extract_text("doc.txt", contenido) == "Política de compañía: el año fiscal \ufffd fin"
