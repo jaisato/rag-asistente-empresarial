@@ -55,13 +55,16 @@ def _decode_text(content: bytes) -> str:
     truncada) se sigue leyendo como UTF-8 y solo se sustituye ese byte: antes se
     reinterpretaba entero como Windows-1252 y cada tilde valida pasaba a ser
     mojibake («política» -> «polÃ­tica»). Se usa Windows-1252 cuando los
-    caracteres no ASCII validos no superan a los invalidos.
+    caracteres no ASCII validos no superan a los invalidos, salvo que el fichero
+    empiece por el BOM de UTF-8: esa marca lo declara UTF-8 y no se reinterpreta.
     """
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
     as_utf8 = content.decode("utf-8-sig", errors="replace")
+    if content.startswith(b"\xef\xbb\xbf"):
+        return as_utf8
     invalid = as_utf8.count("\ufffd")
     valid_non_ascii = sum(1 for ch in as_utf8 if ord(ch) > 127) - invalid
     if valid_non_ascii > invalid:
