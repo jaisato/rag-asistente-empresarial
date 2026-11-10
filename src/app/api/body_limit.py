@@ -32,6 +32,17 @@ def _declared_length(scope: Scope) -> int | None:
     return None
 
 
+def _limit_key(path: str) -> str:
+    """La ruta sin barras finales, que es como la busca el router al redirigir.
+
+    A `/ingest/` el router responde con un 307 a `/ingest` (redirect_slashes) sin
+    leer el cuerpo. Con la ruta exacta, esa peticion recibia el limite del resto de
+    rutas y una subida de mas de 1 MiB se cortaba con 413 antes de la redireccion:
+    dejaba de funcionar para los clientes que usan la barra final y la siguen.
+    """
+    return path.rstrip("/") or "/"
+
+
 class BodySizeLimitMiddleware:
     def __init__(
         self,
@@ -41,14 +52,14 @@ class BodySizeLimitMiddleware:
         default_max_bytes: int = DEFAULT_MAX_BODY_BYTES,
     ) -> None:
         self.app = app
-        self.path_limits = dict(path_limits)
+        self.path_limits = {_limit_key(path): limit for path, limit in path_limits.items()}
         self.default_max_bytes = default_max_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = self.path_limits.get(scope["path"], self.default_max_bytes)
+        limit = self.path_limits.get(_limit_key(scope["path"]), self.default_max_bytes)
         detail = f"Cuerpo de la peticion mayor que el limite ({limit} bytes)"
         declared = _declared_length(scope)
         if declared is not None and declared > limit:

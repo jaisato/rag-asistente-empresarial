@@ -243,3 +243,26 @@ def test_ask_con_cuerpo_desmesurado_413(client):
         headers={"content-type": "application/json"},
     )
     assert resp.status_code == 413
+
+
+def test_subida_a_ingest_con_barra_final_usa_el_limite_de_ingest():
+    """`/ingest/` recibia el limite del resto de rutas (1 MiB): 413 antes del 307 a `/ingest`."""
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(environment="test", vector_backend="memory", max_upload_mb=2)
+    # Mas de 1 MiB y menos que RAG_MAX_UPLOAD_MB (el relleno apenas cuesta indexarlo).
+    contenido = b"Politica de vacaciones: 23 dias laborables al ano." + b"\n" * (1024 * 1024 + 4096)
+    with TestClient(create_app(settings)) as c:
+        directa = c.post("/ingest/", files={"file": ("v.md", contenido)}, follow_redirects=False)
+        assert directa.status_code == 307
+        assert directa.headers["location"].endswith("/ingest")
+        # Un cliente que sigue la redireccion vuelve a subir el fichero, como antes.
+        seguida = c.post("/ingest/", files={"file": ("v.md", contenido)})
+        assert seguida.status_code == 201
+        # Por encima del limite de /ingest se corta igual, con o sin barra final.
+        grande = b"a" * (3 * 1024 * 1024)
+        resp = c.post("/ingest/", files={"file": ("grande.txt", grande)}, follow_redirects=False)
+        assert resp.status_code == 413
