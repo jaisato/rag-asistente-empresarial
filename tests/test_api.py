@@ -172,3 +172,97 @@ def test_fallo_del_backend_llm_devuelve_502(client):
     client.app.state.rag.llm.generate = boom
     r = client.post("/ask", json={"question": "horario de soporte"})
     assert r.status_code == 502
+
+
+def test_subida_grande_se_corta_antes_de_parsear_y_de_autenticar(monkeypatch):
+    """El multipart se parseaba (y el fichero se volcaba a disco) antes del 401."""
+    from fastapi.testclient import TestClient
+    from starlette.formparsers import MultiPartParser
+
+    from app.config import Settings
+    from app.main import create_app
+
+    parseos = []
+    original = MultiPartParser.parse
+
+    async def espia(self):
+        parseos.append(1)
+        return await original(self)
+
+    monkeypatch.setattr(MultiPartParser, "parse", espia)
+    settings = Settings(
+        environment="prod", vector_backend="memory", api_key="clave-rag", max_upload_mb=1
+    )
+    with TestClient(create_app(settings)) as c:
+        grande = io.BytesIO(b"a" * (2 * 1024 * 1024))
+        resp = c.post("/ingest", files={"file": ("grande.txt", grande)})
+        assert resp.status_code == 413
+        assert parseos == []
+        # Un fichero dentro del limite sigue llegando a la autenticacion.
+        pequeno = io.BytesIO(b"Politica de vacaciones: 23 dias laborables al ano.")
+        assert c.post("/ingest", files={"file": ("v.md", pequeno)}).status_code == 401
+
+
+def test_cuerpo_sin_content_length_se_cuenta_mientras_llega(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api import routes
+    from app.config import Settings
+    from app.main import create_app
+
+    # El endpoint no llega a ejecutarse: el corte es al recibir, no en file.read().
+    llamadas = []
+    original = routes.is_supported
+    monkeypatch.setattr(routes, "is_supported", lambda f: llamadas.append(f) or original(f))
+    settings = Settings(environment="test", vector_backend="memory", max_upload_mb=1)
+    boundary = "limite"
+
+    def trozos():
+        yield (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"grande.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+        ).encode()
+        for _ in range(24):
+            yield b"a" * (128 * 1024)
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    with TestClient(create_app(settings)) as c:
+        resp = c.post(
+            "/ingest",
+            content=trozos(),
+            headers={"content-type": f"multipart/form-data; boundary={boundary}"},
+        )
+    assert resp.status_code == 413
+    assert llamadas == []
+
+
+def test_ask_con_cuerpo_desmesurado_413(client):
+    resp = client.post(
+        "/ask",
+        content=b'{"question": "' + b"a" * (2 * 1024 * 1024) + b'"}',
+        headers={"content-type": "application/json"},
+    )
+    assert resp.status_code == 413
+
+
+def test_subida_a_ingest_con_barra_final_usa_el_limite_de_ingest():
+    """`/ingest/` recibia el limite del resto de rutas (1 MiB): 413 antes del 307 a `/ingest`."""
+    from fastapi.testclient import TestClient
+
+    from app.config import Settings
+    from app.main import create_app
+
+    settings = Settings(environment="test", vector_backend="memory", max_upload_mb=2)
+    # Mas de 1 MiB y menos que RAG_MAX_UPLOAD_MB (el relleno apenas cuesta indexarlo).
+    contenido = b"Politica de vacaciones: 23 dias laborables al ano." + b"\n" * (1024 * 1024 + 4096)
+    with TestClient(create_app(settings)) as c:
+        directa = c.post("/ingest/", files={"file": ("v.md", contenido)}, follow_redirects=False)
+        assert directa.status_code == 307
+        assert directa.headers["location"].endswith("/ingest")
+        # Un cliente que sigue la redireccion vuelve a subir el fichero, como antes.
+        seguida = c.post("/ingest/", files={"file": ("v.md", contenido)})
+        assert seguida.status_code == 201
+        # Por encima del limite de /ingest se corta igual, con o sin barra final.
+        grande = b"a" * (3 * 1024 * 1024)
+        resp = c.post("/ingest/", files={"file": ("grande.txt", grande)}, follow_redirects=False)
+        assert resp.status_code == 413

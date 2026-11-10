@@ -13,6 +13,23 @@ from typing import Protocol
 import httpx
 
 
+class LLMResponseError(RuntimeError):
+    """El backend LLM respondio (2xx), pero sin una respuesta utilizable.
+
+    Un JSON inesperado (sin `choices`, una lista en vez de un objeto...) acababa
+    en KeyError/AttributeError, es decir, en un 500 con traza; y un `content`
+    nulo (rechazo, filtro de contenido, solo tool calls) se devolvia al usuario
+    como la respuesta literal "None". Las rutas lo traducen a 502, igual que un
+    fallo de red del proveedor.
+    """
+
+
+def _usable_text(value: object, backend: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise LLMResponseError(f"{backend}: respuesta vacia o sin texto")
+    return value.strip()
+
+
 class LLMClient(Protocol):
     name: str
 
@@ -66,7 +83,11 @@ class OllamaLLM:
                 json={"model": self._model, "prompt": prompt, "stream": False},
             )
             resp.raise_for_status()
-            return str(resp.json().get("response", "")).strip()
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise LLMResponseError("ollama: la respuesta no es JSON") from exc
+        return _usable_text(data.get("response") if isinstance(data, dict) else None, "ollama")
 
 
 class OpenAICompatLLM:
@@ -93,7 +114,11 @@ class OpenAICompatLLM:
                 f"{self._base_url}/chat/completions", json=body, headers=headers
             )
             resp.raise_for_status()
-            return str(resp.json()["choices"][0]["message"]["content"]).strip()
+            try:
+                content = resp.json()["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise LLMResponseError("openai: respuesta con formato inesperado") from exc
+        return _usable_text(content, "openai")
 
 
 def build_llm(

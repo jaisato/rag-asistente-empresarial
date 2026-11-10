@@ -110,6 +110,7 @@ Sin Docker (modo ligero para desarrollo): `make install && make run`.
 | `RAG_OPENAI_API_KEY` | — | Clave para backend `openai` |
 | `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | `800` / `120` | Parámetros de chunking |
 | `RAG_TOP_K` | `4` | Fragmentos recuperados por pregunta |
+| `RAG_MAX_UPLOAD_MB` | `20` | Tamaño máximo del fichero de `/ingest`. El cuerpo se corta al recibirlo (413), antes de parsear el multipart y de comprobar la API key; el resto de rutas admite como mucho 1 MiB |
 
 ## ✅ Tests automatizados
 
