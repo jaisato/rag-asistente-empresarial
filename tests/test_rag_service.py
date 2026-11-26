@@ -1,5 +1,8 @@
+import pytest
+
 from app.config import Settings
 from app.core.rag import build_rag_service
+from app.core.vectorstore import InMemoryStore, VectorStoreError
 
 DOC = """# Politica de vacaciones
 
@@ -40,3 +43,36 @@ def test_ask_sin_datos_no_rompe():
     rag = _service()
     result = rag.ask("pregunta sobre algo no indexado")
     assert "no" in result.answer.lower()
+
+
+class _StoreQueFallaAMitad(InMemoryStore):
+    """Escribe el primer chunk de la siguiente ingesta y falla, como un upsert cortado."""
+
+    fallar = False
+
+    def upsert(self, vectors, payloads):
+        if self.fallar:
+            super().upsert(vectors[:1], payloads[:1])
+            raise VectorStoreError("Qdrant: ResponseHandlingException")
+        return super().upsert(vectors, payloads)
+
+
+def test_reingesta_fallida_conserva_la_version_anterior_entera():
+    # Antes se borraban los chunks del documento y despues se escribian los nuevos: si el
+    # upsert fallaba, el documento desaparecia del indice.
+    settings = Settings(
+        embedding_backend="hashing", vector_backend="memory", llm_backend="extractive",
+        chunk_size=200, chunk_overlap=20,
+    )
+    rag = build_rag_service(settings)
+    rag.store = _StoreQueFallaAMitad()
+    _, n_chunks = rag.ingest_text("vacaciones.md", DOC)
+    antes = sorted(p["text"] for p in rag.store._payloads)
+
+    rag.store.fallar = True
+    with pytest.raises(VectorStoreError):
+        rag.ingest_text("vacaciones.md", "Version nueva.\n\n" + DOC.replace("23", "25"))
+
+    assert rag.store.count() == n_chunks
+    assert sorted(p["text"] for p in rag.store._payloads) == antes
+    assert "23 dias" in rag.ask("cuantos dias de vacaciones").answer

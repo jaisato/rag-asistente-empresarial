@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import uuid
 from dataclasses import dataclass
@@ -55,18 +56,29 @@ class RagService:
         if not chunks:
             return document_id, 0
         vectors = self.embedder.embed([c.text for c in chunks])
+        # Reemplazo sin perder la version anterior: antes se borraban sus chunks y despues se
+        # escribian los nuevos, asi que si el upsert fallaba (Qdrant caido, timeout, peticion
+        # demasiado grande) el documento desaparecia del indice. Ahora la nueva version se
+        # escribe con su propio ingest_id y la anterior solo se borra cuando esta completa.
+        ingest_id = uuid.uuid4().hex
         payloads = [
             {
                 "text": c.text,
                 "document_id": document_id,
                 "document": filename,
                 "chunk_index": c.index,
+                "ingest_id": ingest_id,
             }
             for c in chunks
         ]
-        if hasattr(self.store, "delete_by_document"):
-            self.store.delete_by_document(filename)
-        self.store.upsert(vectors, payloads)
+        try:
+            self.store.upsert(vectors, payloads)
+        except Exception:
+            # Lo que llegara a escribirse de esta version no debe mezclarse con la anterior.
+            with contextlib.suppress(Exception):
+                self.store.delete_by_document(filename, ingest_id=ingest_id)
+            raise
+        self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
 

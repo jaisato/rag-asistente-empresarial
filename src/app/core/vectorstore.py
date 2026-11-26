@@ -4,8 +4,19 @@ from __future__ import annotations
 
 import math
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+
+# Puntos por peticion de upsert a Qdrant. Qdrant rechaza por defecto las peticiones de mas
+# de 32 MB (service.max_request_size_mb) y el cliente espera 5 s por respuesta: un documento
+# de unos MB (miles de chunks de 384 floats en JSON) en una sola peticion no llegaba a indexarse.
+UPSERT_BATCH_SIZE = 256
+
+
+class VectorStoreError(RuntimeError):
+    """El almacen vectorial (Qdrant) no esta disponible o rechazo la operacion."""
 
 
 @dataclass(frozen=True)
@@ -19,7 +30,13 @@ class SearchHit:
 class VectorStore(Protocol):
     def upsert(self, vectors: list[list[float]], payloads: list[dict[str, Any]]) -> list[str]: ...
 
-    def delete_by_document(self, document: str) -> None: ...
+    def delete_by_document(
+        self,
+        document: str,
+        *,
+        ingest_id: str | None = None,
+        keep_ingest_id: str | None = None,
+    ) -> None: ...
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]: ...
 
@@ -30,8 +47,22 @@ def _point_id(payload: dict[str, Any], index: int) -> str:
     doc = payload.get("document")
     chunk_idx = payload.get("chunk_index", index)
     if doc:
-        return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{doc}:{chunk_idx}"))
+        # Con ingest_id cada ingesta escribe puntos nuevos y la version anterior sigue entera
+        # hasta que la nueva esta completa (ver RagService.ingest_text).
+        ingest_id = payload.get("ingest_id")
+        key = f"{doc}:{ingest_id}:{chunk_idx}" if ingest_id else f"{doc}:{chunk_idx}"
+        return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
     return str(uuid.uuid4())
+
+
+def _is_deleted(
+    payload: dict[str, Any], document: str, ingest_id: str | None, keep_ingest_id: str | None
+) -> bool:
+    if payload.get("document") != document:
+        return False
+    if ingest_id is not None and payload.get("ingest_id") != ingest_id:
+        return False
+    return keep_ingest_id is None or payload.get("ingest_id") != keep_ingest_id
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -49,11 +80,19 @@ class InMemoryStore:
     _payloads: list[dict[str, Any]] = field(default_factory=list)
     _ids: list[str] = field(default_factory=list)
 
-    def delete_by_document(self, document: str) -> None:
+    def delete_by_document(
+        self,
+        document: str,
+        *,
+        ingest_id: str | None = None,
+        keep_ingest_id: str | None = None,
+    ) -> None:
+        """Borra los chunks de `document`: solo los de `ingest_id`, o todos menos los de
+        `keep_ingest_id`, o todos si no se da ninguno."""
         kept = [
             (i, v, p)
             for i, v, p in zip(self._ids, self._vectors, self._payloads, strict=False)
-            if p.get("document") != document
+            if not _is_deleted(p, document, ingest_id, keep_ingest_id)
         ]
         self._ids = [item[0] for item in kept]
         self._vectors = [item[1] for item in kept]
@@ -86,6 +125,17 @@ class InMemoryStore:
         return len(self._ids)
 
 
+@contextmanager
+def _qdrant_errors() -> Iterator[None]:
+    """Traduce los fallos del cliente de Qdrant (HTTP, timeout, respuesta inesperada)."""
+    from qdrant_client.http.exceptions import ApiException
+
+    try:
+        yield
+    except (ApiException, OSError) as exc:
+        raise VectorStoreError(f"Qdrant: {type(exc).__name__}") from exc
+
+
 class QdrantStore:
     """Adaptador de Qdrant (import perezoso). Crea la coleccion si no existe."""
 
@@ -101,17 +151,28 @@ class QdrantStore:
                 vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
             )
 
-    def delete_by_document(self, document: str) -> None:
+    def delete_by_document(
+        self,
+        document: str,
+        *,
+        ingest_id: str | None = None,
+        keep_ingest_id: str | None = None,
+    ) -> None:
         from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
 
-        self._client.delete(
-            collection_name=self._collection,
-            points_selector=FilterSelector(
-                filter=Filter(
-                    must=[FieldCondition(key="document", match=MatchValue(value=document))]
-                )
-            ),
-        )
+        must = [FieldCondition(key="document", match=MatchValue(value=document))]
+        must_not = []
+        if ingest_id is not None:
+            must.append(FieldCondition(key="ingest_id", match=MatchValue(value=ingest_id)))
+        if keep_ingest_id is not None:
+            must_not.append(
+                FieldCondition(key="ingest_id", match=MatchValue(value=keep_ingest_id))
+            )
+        with _qdrant_errors():
+            self._client.delete(
+                collection_name=self._collection,
+                points_selector=FilterSelector(filter=Filter(must=must, must_not=must_not)),
+            )
 
     def upsert(self, vectors: list[list[float]], payloads: list[dict[str, Any]]) -> list[str]:
         from qdrant_client.models import PointStruct
@@ -121,13 +182,19 @@ class QdrantStore:
             PointStruct(id=i, vector=v, payload=p)
             for i, v, p in zip(ids, vectors, payloads, strict=False)
         ]
-        self._client.upsert(collection_name=self._collection, points=points)
+        with _qdrant_errors():
+            for start in range(0, len(points), UPSERT_BATCH_SIZE):
+                self._client.upsert(
+                    collection_name=self._collection,
+                    points=points[start : start + UPSERT_BATCH_SIZE],
+                )
         return ids
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
-        result = self._client.query_points(
-            collection_name=self._collection, query=vector, limit=top_k, with_payload=True
-        )
+        with _qdrant_errors():
+            result = self._client.query_points(
+                collection_name=self._collection, query=vector, limit=top_k, with_payload=True
+            )
         hits: list[SearchHit] = []
         for point in result.points:
             payload = dict(point.payload or {})
@@ -142,7 +209,8 @@ class QdrantStore:
         return hits
 
     def count(self) -> int:
-        return int(self._client.count(collection_name=self._collection, exact=True).count)
+        with _qdrant_errors():
+            return int(self._client.count(collection_name=self._collection, exact=True).count)
 
 
 def build_vector_store(backend: str, *, url: str, collection: str, dim: int) -> VectorStore:

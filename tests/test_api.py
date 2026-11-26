@@ -266,3 +266,20 @@ def test_subida_a_ingest_con_barra_final_usa_el_limite_de_ingest():
         grande = b"a" * (3 * 1024 * 1024)
         resp = c.post("/ingest/", files={"file": ("grande.txt", grande)}, follow_redirects=False)
         assert resp.status_code == 413
+
+
+def test_almacen_vectorial_caido_es_503_y_no_500(client):
+    from app.core.vectorstore import VectorStoreError
+
+    class _StoreCaido:
+        def _falla(self, *args, **kwargs):
+            raise VectorStoreError("Qdrant: ResponseHandlingException")
+
+        upsert = delete_by_document = search = count = _falla
+
+    client.app.state.rag.store = _StoreCaido()
+    resp = client.post("/ingest", files={"file": ("a.md", io.BytesIO(b"Texto del documento."))})
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "El almacen vectorial no esta disponible"
+    assert client.post("/ask", json={"question": "que dice el documento"}).status_code == 503
+    assert client.get("/stats").status_code == 503

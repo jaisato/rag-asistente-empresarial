@@ -19,6 +19,7 @@ from app.core.loaders import (
     unsupported_error,
 )
 from app.core.rag import RagService
+from app.core.vectorstore import VectorStoreError
 from app.schemas import (
     AskRequest,
     AskResponse,
@@ -34,6 +35,13 @@ router = APIRouter()
 
 def _rag(request: Request) -> RagService:
     return request.app.state.rag
+
+
+def _vector_store_unavailable(exc: VectorStoreError) -> HTTPException:
+    # Qdrant caido o que rechaza la operacion: un fallo de una dependencia (503), no un 500
+    # con traza. El detalle tecnico va al log, no a la respuesta.
+    logger.warning("Fallo del almacen vectorial: %s", exc)
+    return HTTPException(status_code=503, detail="El almacen vectorial no esta disponible")
 
 
 def require_api_key(
@@ -77,8 +85,12 @@ def health(request: Request) -> HealthResponse:
 )
 def stats(request: Request) -> StatsResponse:
     settings = request.app.state.settings
+    try:
+        chunks_total = _rag(request).store.count()
+    except VectorStoreError as exc:
+        raise _vector_store_unavailable(exc) from exc
     return StatsResponse(
-        chunks_total=_rag(request).store.count(),
+        chunks_total=chunks_total,
         vector_backend=settings.vector_backend,
         embedding_backend=settings.embedding_backend,
     )
@@ -112,7 +124,10 @@ async def ingest(request: Request, file: UploadFile) -> IngestResponse:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not text.strip():
         raise HTTPException(status_code=422, detail="El documento no contiene texto extraible")
-    document_id, n_chunks = await run_in_threadpool(_rag(request).ingest_text, filename, text)
+    try:
+        document_id, n_chunks = await run_in_threadpool(_rag(request).ingest_text, filename, text)
+    except VectorStoreError as exc:
+        raise _vector_store_unavailable(exc) from exc
     return IngestResponse(document_id=document_id, filename=filename, chunks_indexed=n_chunks)
 
 
@@ -131,6 +146,8 @@ def ask(request: Request, body: AskRequest) -> AskResponse:
         # interno sin tratar (500 con traza).
         logger.warning("Fallo del backend LLM: %s", type(exc).__name__)
         raise HTTPException(status_code=502, detail="El backend LLM no esta disponible") from exc
+    except VectorStoreError as exc:
+        raise _vector_store_unavailable(exc) from exc
     sources = [
         SourceChunk(
             document=str(h.metadata.get("document", "desconocido")),
