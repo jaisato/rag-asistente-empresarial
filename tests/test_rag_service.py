@@ -111,8 +111,8 @@ def test_reingestas_simultaneas_del_mismo_documento_no_lo_borran():
 
 class _StoreQueCae(InMemoryStore):
     """Falla en las operaciones de `caidas`: "publish", "publish_aplicado" (se aplica y luego
-    da error, como un timeout de la respuesta), "lectura" (is_visible), "limpieza" (borrar lo
-    anterior) o "rollback" (borrar lo que se escribio de la version nueva)."""
+    da error, como un timeout de la respuesta), "limpieza" (borrar lo anterior) o "rollback"
+    (borrar lo que se escribio de la version nueva)."""
 
     caidas: frozenset = frozenset()
 
@@ -122,11 +122,6 @@ class _StoreQueCae(InMemoryStore):
         super().publish(document, ingest_id)
         if "publish_aplicado" in self.caidas:
             raise VectorStoreError("Qdrant: ResponseHandlingException")
-
-    def is_visible(self, document, ingest_id):
-        if "lectura" in self.caidas:
-            raise VectorStoreError("Qdrant: ResponseHandlingException")
-        return super().is_visible(document, ingest_id)
 
     def delete_by_document(self, document, *, ingest_id=None, keep_ingest_id=None):
         if ("limpieza" if keep_ingest_id else "rollback") in self.caidas:
@@ -158,7 +153,7 @@ def test_si_falla_el_borrado_de_la_version_anterior_solo_se_ve_la_nueva():
     assert anterior not in visibles and len(visibles) == 1 and n_hits == n_chunks
     assert "25 dias" in rag.ask("cuantos dias de vacaciones").answer
     rag.store.caidas = frozenset()
-    rag.ingest_text("vacaciones.md", DOC)  # la siguiente ingesta borra lo que quedo oculto
+    rag.ingest_text("vacaciones.md", DOC)  # la siguiente ingesta borra lo que quedo de la vieja
     assert rag.store.count() == n_chunks
 
 
@@ -173,22 +168,23 @@ def test_si_falla_el_cambio_de_version_sigue_visible_solo_la_anterior(caidas):
     assert "23 dias" in rag.ask("cuantos dias de vacaciones").answer
 
 
-def test_publish_aplicado_con_error_en_la_respuesta_deja_la_nueva_y_no_es_503():
-    # Un timeout de la respuesta con publish ya aplicado: antes se borraba la version nueva
-    # cuando la anterior ya estaba oculta, y el documento desaparecia del indice.
+def test_publish_aplicado_con_error_en_la_respuesta_es_503_y_sigue_la_anterior():
+    # publish ya no oculta la version anterior: aunque se aplicara antes del error, borrar la
+    # nueva deja visible la anterior, y el 503 dice la verdad.
     rag, anterior, n_chunks = _dos_versiones({"publish_aplicado"})
-    rag.ingest_text("vacaciones.md", DOC.replace("23", "25"))  # la ingesta si se ha hecho
+    with pytest.raises(VectorStoreError):
+        rag.ingest_text("vacaciones.md", DOC.replace("23", "25"))
 
-    visibles, n_hits = _versiones_visibles(rag)
-    assert anterior not in visibles and len(visibles) == 1 and n_hits == n_chunks
-    assert "25 dias" in rag.ask("cuantos dias de vacaciones").answer
-    assert rag.store.count() == n_chunks  # y la anterior se borra
+    assert _versiones_visibles(rag) == ({anterior}, n_chunks)
+    assert rag.store.count() == n_chunks
 
 
-def test_publish_aplicado_sin_poder_leer_el_estado_es_503_con_una_sola_version_visible():
-    rag, _, n_chunks = _dos_versiones({"publish_aplicado", "lectura"})
+def test_publish_aplicado_sin_poder_deshacerlo_sirve_una_sola_version():
+    # Las dos quedan visibles y la busqueda se queda con la nueva, la mas reciente.
+    rag, anterior, n_chunks = _dos_versiones({"publish_aplicado", "rollback"})
     with pytest.raises(VectorStoreError):
         rag.ingest_text("vacaciones.md", DOC.replace("23", "25"))
 
     visibles, n_hits = _versiones_visibles(rag)
-    assert len(visibles) == 1 and n_hits == n_chunks
+    assert anterior not in visibles and len(visibles) == 1 and n_hits == n_chunks
+    assert "25 dias" in rag.ask("cuantos dias de vacaciones").answer

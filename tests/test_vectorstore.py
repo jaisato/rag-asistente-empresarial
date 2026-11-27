@@ -1,5 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
 
+from app.config import Settings
+from app.core.rag import build_rag_service
 from app.core.vectorstore import (
     UPSERT_BATCH_SIZE,
     InMemoryStore,
@@ -57,7 +61,7 @@ def test_delete_by_document_por_ingesta():
     assert [p["document"] for p in store._payloads] == ["b.md"]
 
 
-def test_publish_deja_visible_solo_la_version_nueva():
+def test_publish_muestra_la_nueva_y_la_busqueda_solo_devuelve_la_mas_reciente():
     store = InMemoryStore()
     store.upsert([[1.0, 0.0]], [_payload("a.md", 0)])  # ingesta anterior a los ingest_id
     store.upsert([[1.0, 0.0]], [_payload("a.md", 0, "v1")])
@@ -67,34 +71,37 @@ def test_publish_deja_visible_solo_la_version_nueva():
     def visibles():
         return sorted(h.text + h.metadata.get("ingest_id", "") for h in store.search([1.0, 0.0], 9))
 
-    assert visibles() == ["a.md-0", "a.md-0v1", "b.md-0v1"]
-    store.publish("a.md", "v2")
+    # De a.md hay dos versiones visibles (la antigua sin ingest_id y v1): sale solo v1.
+    assert visibles() == ["a.md-0v1", "b.md-0v1"]
+    store.publish("a.md", "v2")  # v1 sigue visible hasta que se borre; v2 es mas reciente
     assert visibles() == ["a.md-0v2", "b.md-0v1"]
-    assert store.count() == 4  # lo oculto sigue hasta que se borra
+    assert store.count() == 4
+
+
+def test_las_versiones_descartadas_no_dejan_la_busqueda_corta():
+    store = InMemoryStore()
+    for version in ("v1", "v2"):  # dos versiones visibles del mismo documento
+        store.upsert([[1.0, 0.0]] * 3, [_payload("a.md", i, version) for i in range(3)])
+    store.upsert([[0.9, 0.1]] * 3, [_payload("b.md", i, "v1") for i in range(3)])
+    hits = store.search([1.0, 0.0], top_k=4)
+    assert [h.metadata["ingest_id"] for h in hits if h.metadata["document"] == "a.md"] == ["v2"] * 3
+    assert len(hits) == 4
 
 
 class _FakeQdrantClient:
     def __init__(self, fail_on_call=None):
         self.upserts = []
         self.deletes = []
-        self.batches = []
-        self.query_filters = []
+        self.set_payloads = []
+        self.queries = []
         self.fail_on_call = fail_on_call
 
-    def batch_update_points(self, collection_name, update_operations):
-        self.batches.append(update_operations)
+    def set_payload(self, collection_name, payload, points):
+        self.set_payloads.append((payload, points.filter))
 
     def query_points(self, collection_name, query, query_filter, limit, with_payload):
-        from types import SimpleNamespace
-
-        self.query_filters.append(query_filter)
+        self.queries.append((query_filter, limit))
         return SimpleNamespace(points=[])
-
-    def count(self, collection_name, count_filter, exact):
-        from types import SimpleNamespace
-
-        self.query_filters.append(count_filter)
-        return SimpleNamespace(count=3)
 
     def upsert(self, collection_name, points):
         if self.fail_on_call is not None and len(self.upserts) == self.fail_on_call:
@@ -141,36 +148,154 @@ def _condiciones(conditions):
     return [(c.key, c.match.value) for c in conditions or []]
 
 
-def test_qdrant_publish_en_una_peticion_y_busqueda_sin_lo_oculto():
-    # Ocultar lo anterior y mostrar lo nuevo va en una sola peticion, en ese orden: si no se
-    # aplica, sigue visible solo la version anterior.
+def test_qdrant_publish_solo_muestra_la_nueva_y_la_busqueda_pide_de_mas():
+    from app.core.vectorstore import SEARCH_OVERFETCH
+
     client = _FakeQdrantClient()
     store = _qdrant_store(client)
     store.publish("a.md", "v2")
-    ((ocultar, mostrar),) = client.batches
-    assert ocultar.set_payload.payload == {"hidden": True}
-    assert _condiciones(ocultar.set_payload.filter.must) == [("document", "a.md")]
-    assert _condiciones(ocultar.set_payload.filter.must_not) == [("ingest_id", "v2")]
-    assert mostrar.set_payload.payload == {"hidden": False}
-    assert _condiciones(mostrar.set_payload.filter.must) == [
-        ("document", "a.md"),
-        ("ingest_id", "v2"),
-    ]
+    ((payload, flt),) = client.set_payloads
+    assert payload == {"hidden": False}
+    assert _condiciones(flt.must) == [("document", "a.md"), ("ingest_id", "v2")]
+    assert not flt.must_not  # la version anterior no se toca
 
     store.search([0.1, 0.2], top_k=3)
-    (flt,) = client.query_filters
+    ((flt, limit),) = client.queries
     assert _condiciones(flt.must_not) == [("hidden", True)]
+    assert limit == 3 * SEARCH_OVERFETCH
 
 
-def test_is_visible_mira_la_version_sin_ocultar():
-    store = InMemoryStore()
-    store.upsert([[1.0, 0.0]], [{**_payload("a.md", 0, "v2"), "hidden": True}])
-    assert not store.is_visible("a.md", "v2")
-    store.publish("a.md", "v2")
-    assert store.is_visible("a.md", "v2") and not store.is_visible("b.md", "v2")
+class _QdrantEnMemoria:
+    """Qdrant con estado para simular caidas: cada escritura es un paso, y cada operacion de un
+    lote tambien (batch_update_points no es atomico). Con `caer_tras=k` se aplican k pasos y
+    despues todo falla, lecturas incluidas, hasta `caido = False`; con `aplicar_al_caer`, el
+    paso en el que cae se aplica y lo que se pierde es la respuesta."""
 
-    client = _FakeQdrantClient()
-    assert _qdrant_store(client).is_visible("a.md", "v2")
-    (flt,) = client.query_filters
-    assert _condiciones(flt.must) == [("document", "a.md"), ("ingest_id", "v2")]
-    assert _condiciones(flt.must_not) == [("hidden", True)]
+    def __init__(self):
+        self.points = {}
+        self.pasos = 0
+        self.caer_tras = None
+        self.aplicar_al_caer = False
+        self.caido = False
+
+    def _caida(self):
+        from qdrant_client.http.exceptions import ResponseHandlingException
+
+        return ResponseHandlingException(TimeoutError("caida simulada"))
+
+    def _paso(self, aplicar):
+        if self.caido:
+            raise self._caida()
+        if self.caer_tras is not None and self.pasos >= self.caer_tras:
+            self.caido = True
+            if self.aplicar_al_caer:
+                aplicar()
+            raise self._caida()
+        self.pasos += 1
+        aplicar()
+
+    def _leer(self):
+        if self.caido:
+            raise self._caida()
+
+    @staticmethod
+    def _cumple(payload, flt):
+        def casa(c):
+            return payload.get(c.key) == c.match.value
+
+        if flt is None:
+            return True
+        return all(casa(c) for c in flt.must or []) and not any(casa(c) for c in flt.must_not or [])
+
+    def upsert(self, collection_name, points):
+        self._paso(lambda: self.points.update({p.id: (p.vector, dict(p.payload)) for p in points}))
+
+    def set_payload(self, collection_name, payload, points):
+        def aplicar():
+            for _, p in self.points.values():
+                if self._cumple(p, points.filter):
+                    p.update(payload)
+
+        self._paso(aplicar)
+
+    def batch_update_points(self, collection_name, update_operations):
+        for op in update_operations:
+            selector = SimpleNamespace(filter=op.set_payload.filter)
+            self.set_payload(collection_name, op.set_payload.payload, selector)
+
+    def delete(self, collection_name, points_selector):
+        def aplicar():
+            flt = points_selector.filter
+            for i in [i for i, (_, p) in self.points.items() if self._cumple(p, flt)]:
+                del self.points[i]
+
+        self._paso(aplicar)
+
+    def query_points(self, collection_name, query, query_filter, limit, with_payload):
+        self._leer()
+        def score(v):
+            return sum(a * b for a, b in zip(query, v, strict=True))
+
+        hits = [
+            SimpleNamespace(id=i, score=score(v), payload=dict(p))
+            for i, (v, p) in self.points.items()
+            if self._cumple(p, query_filter)
+        ]
+        hits.sort(key=lambda h: h.score, reverse=True)
+        return SimpleNamespace(points=hits[:limit])
+
+    def count(self, collection_name, exact, count_filter=None):
+        self._leer()
+        found = sum(self._cumple(p, count_filter) for _, p in self.points.values())
+        return SimpleNamespace(count=found)
+
+
+DOC = "Vacaciones: 23 dias laborables al ano. " * 12
+
+
+def _rag_sobre(client):
+    rag = build_rag_service(
+        Settings(
+            embedding_backend="hashing", vector_backend="memory", llm_backend="extractive",
+            chunk_size=120, chunk_overlap=20,
+        )
+    )  # fmt: skip
+    rag.store = _qdrant_store(client)
+    return rag
+
+
+def _visibles(rag):
+    hits = rag.store.search(rag.embedder.embed(["vacaciones"])[0], top_k=1000)
+    return {h.metadata["ingest_id"] for h in hits}, len(hits)
+
+
+@pytest.mark.parametrize("aplicar_al_caer", [False, True], ids=["sin_aplicar", "aplicado"])
+def test_una_caida_en_cualquier_paso_de_la_reingesta_deja_una_sola_version_visible(aplicar_al_caer):
+    # Qdrant no aplica un lote de forma atomica: con la version anterior, una caida entre
+    # ocultar la version vieja y mostrar la nueva dejaba el documento sin ninguna visible.
+    sano = _QdrantEnMemoria()
+    rag = _rag_sobre(sano)
+    _, n_chunks = rag.ingest_text("v.md", DOC)
+    assert n_chunks > 1
+    antes = sano.pasos
+    rag.ingest_text("v.md", DOC.replace("23", "25"))
+    pasos = sano.pasos - antes  # upsert, mostrar la nueva, borrar la anterior...
+
+    for k in range(pasos):
+        client = _QdrantEnMemoria()
+        rag = _rag_sobre(client)
+        rag.ingest_text("v.md", DOC)
+        ((anterior,), _) = _visibles(rag)
+        client.caer_tras, client.aplicar_al_caer = client.pasos + k, aplicar_al_caer
+        try:
+            rag.ingest_text("v.md", DOC.replace("23", "25"))
+            fallo = False
+        except VectorStoreError:
+            fallo = True
+        client.caido, client.caer_tras = False, None  # Qdrant vuelve
+
+        visibles, n_hits = _visibles(rag)
+        assert len(visibles) == 1 and n_hits == n_chunks, (k, visibles, n_hits)
+        if not aplicar_al_caer:
+            # 503 si y solo si se sigue sirviendo la version anterior
+            assert fallo == (visibles == {anterior}), (k, fallo)

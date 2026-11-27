@@ -13,6 +13,9 @@ from typing import Any, Protocol
 # de 32 MB (service.max_request_size_mb) y el cliente espera 5 s por respuesta: un documento
 # de unos MB (miles de chunks de 384 floats en JSON) en una sola peticion no llegaba a indexarse.
 UPSERT_BATCH_SIZE = 256
+# Candidatos por resultado pedido: si una ingesta se corto entre mostrar la version nueva y
+# borrar la anterior, las dos son visibles y la busqueda descarta la vieja (ver _newest_only).
+SEARCH_OVERFETCH = 4
 
 
 class VectorStoreError(RuntimeError):
@@ -40,8 +43,6 @@ class VectorStore(Protocol):
 
     def publish(self, document: str, ingest_id: str) -> None: ...
 
-    def is_visible(self, document: str, ingest_id: str) -> bool: ...
-
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]: ...
 
     def count(self) -> int: ...
@@ -67,6 +68,25 @@ def _is_deleted(
     if ingest_id is not None and payload.get("ingest_id") != ingest_id:
         return False
     return keep_ingest_id is None or payload.get("ingest_id") != keep_ingest_id
+
+
+def _version(hit: SearchHit) -> str:
+    # ingest_id crece con cada ingesta (RagService.ingest_text); sin el, ingesta antigua: "".
+    return str(hit.metadata.get("ingest_id") or "")
+
+
+def _newest_only(hits: list[SearchHit], top_k: int) -> list[SearchHit]:
+    """De cada documento, solo los chunks de su version mas reciente entre `hits`.
+
+    shortcut: solo compara las versiones que salen entre los candidatos; si de un documento con
+    dos versiones visibles solo salen chunks de la vieja, se devuelven hasta que se borre. Para
+    evitarlo haria falta guardar la version vigente de cada documento y consultarla al buscar.
+    """
+    newest: dict[Any, str] = {}
+    for h in hits:
+        doc = h.metadata.get("document")
+        newest[doc] = max(newest.get(doc, ""), _version(h))
+    return [h for h in hits if _version(h) == newest[h.metadata.get("document")]][:top_k]
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
@@ -118,18 +138,10 @@ class InMemoryStore:
         return ids
 
     def publish(self, document: str, ingest_id: str) -> None:
-        """Deja `ingest_id` como la unica version visible de `document` (ver QdrantStore)."""
+        """Hace visible la version `ingest_id` de `document` (ver QdrantStore)."""
         for payload in self._payloads:
-            if payload.get("document") == document:
-                payload["hidden"] = payload.get("ingest_id") != ingest_id
-
-    def is_visible(self, document: str, ingest_id: str) -> bool:
-        return any(
-            p.get("document") == document
-            and p.get("ingest_id") == ingest_id
-            and not p.get("hidden")
-            for p in self._payloads
-        )
+            if payload.get("document") == document and payload.get("ingest_id") == ingest_id:
+                payload["hidden"] = False
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
         scored = [
@@ -138,7 +150,7 @@ class InMemoryStore:
             if not p.get("hidden")
         ]
         scored.sort(key=lambda h: h.score, reverse=True)
-        return scored[:top_k]
+        return _newest_only(scored[: top_k * SEARCH_OVERFETCH], top_k)
 
     def count(self) -> int:
         return len(self._ids)
@@ -210,54 +222,25 @@ class QdrantStore:
         return ids
 
     def publish(self, document: str, ingest_id: str) -> None:
-        """Oculta las demas versiones de `document` y muestra `ingest_id`, en una sola peticion.
+        """Hace visible la version `ingest_id` de `document`.
 
-        Si no llega a aplicarse, la version anterior sigue siendo la unica visible; las dos a la
-        vez no lo son nunca (se oculta lo anterior antes de mostrar lo nuevo).
+        No oculta la anterior: mientras no se borre, las dos son visibles y la busqueda se queda
+        con la mas reciente. Asi un corte a mitad nunca deja el documento sin ninguna version.
         """
-        from qdrant_client.models import (
-            FieldCondition,
-            Filter,
-            MatchValue,
-            SetPayload,
-            SetPayloadOperation,
-        )
+        from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
 
-        doc = FieldCondition(key="document", match=MatchValue(value=document))
-        this = FieldCondition(key="ingest_id", match=MatchValue(value=ingest_id))
-        with _qdrant_errors():
-            self._client.batch_update_points(
-                collection_name=self._collection,
-                update_operations=[
-                    SetPayloadOperation(
-                        set_payload=SetPayload(
-                            payload={"hidden": True}, filter=Filter(must=[doc], must_not=[this])
-                        )
-                    ),
-                    SetPayloadOperation(
-                        set_payload=SetPayload(
-                            payload={"hidden": False}, filter=Filter(must=[doc, this])
-                        )
-                    ),
-                ],
-            )
-
-    def is_visible(self, document: str, ingest_id: str) -> bool:
-        """Si la version `ingest_id` de `document` es la que se ve (publish aplicado)."""
-        from qdrant_client.models import FieldCondition, Filter, MatchValue
-
-        flt = Filter(
+        this = Filter(
             must=[
                 FieldCondition(key="document", match=MatchValue(value=document)),
                 FieldCondition(key="ingest_id", match=MatchValue(value=ingest_id)),
-            ],
-            must_not=[FieldCondition(key="hidden", match=MatchValue(value=True))],
+            ]
         )
         with _qdrant_errors():
-            found = self._client.count(
-                collection_name=self._collection, count_filter=flt, exact=True
+            self._client.set_payload(
+                collection_name=self._collection,
+                payload={"hidden": False},
+                points=FilterSelector(filter=this),
             )
-        return found.count > 0
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
         from qdrant_client.models import FieldCondition, Filter, MatchValue
@@ -268,7 +251,7 @@ class QdrantStore:
                 collection_name=self._collection,
                 query=vector,
                 query_filter=visible,
-                limit=top_k,
+                limit=top_k * SEARCH_OVERFETCH,
                 with_payload=True,
             )
         hits: list[SearchHit] = []
@@ -282,7 +265,7 @@ class QdrantStore:
                     metadata=payload,
                 )
             )
-        return hits
+        return _newest_only(hits, top_k)
 
     def count(self) -> int:
         with _qdrant_errors():
