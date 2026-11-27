@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -10,7 +13,7 @@ from app.config import Settings
 from app.core.chunking import chunk_text
 from app.core.embeddings import Embedder, build_embedder
 from app.core.llm import LLMClient, build_llm
-from app.core.vectorstore import SearchHit, VectorStore, build_vector_store
+from app.core.vectorstore import SearchHit, VectorStore, VectorStoreError, build_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,14 @@ class RagService:
         self.store = store
         self.llm = llm
         self.settings = settings
+        # Cada ingesta borra al final todo lo que no es suyo: dos reingestas simultaneas del
+        # mismo documento se borraban la una a la otra y no quedaba ninguna version.
+        # shortcut: el cerrojo y el orden de las versiones solo valen dentro de un proceso (el
+        # Dockerfile arranca un unico uvicorn); con varios workers o replicas, o si el reloj
+        # retrocede entre reinicios, una version nueva podria quedar por debajo de una vieja
+        # que no se llego a borrar.
+        self._write_lock = threading.Lock()
+        self._last_version = 0  # ultimo ingest_id emitido, en ns (ver ingest_text)
 
     def ingest_text(self, filename: str, text: str) -> tuple[str, int]:
         """Trocea, vectoriza e indexa un documento. Devuelve (document_id, n_chunks)."""
@@ -55,18 +66,41 @@ class RagService:
         if not chunks:
             return document_id, 0
         vectors = self.embedder.embed([c.text for c in chunks])
-        payloads = [
-            {
-                "text": c.text,
-                "document_id": document_id,
-                "document": filename,
-                "chunk_index": c.index,
-            }
-            for c in chunks
-        ]
-        if hasattr(self.store, "delete_by_document"):
-            self.store.delete_by_document(filename)
-        self.store.upsert(vectors, payloads)
+        # Reemplazo sin perder la version anterior. La nueva se escribe oculta (un upsert a
+        # medias no se ve nunca), `publish` la muestra sin tocar la anterior y al final se borra
+        # la anterior. Qdrant no tiene transacciones: un corte entre mostrar y borrar deja las
+        # dos visibles, nunca ninguna, y la busqueda se queda con la de ingest_id mayor.
+        with self._write_lock:
+            # Creciente aunque el reloj retroceda; 20 digitos para que ordene como texto.
+            self._last_version = max(time.time_ns(), self._last_version + 1)
+            ingest_id = f"{self._last_version:020d}"
+            payloads = [
+                {
+                    "text": c.text,
+                    "document_id": document_id,
+                    "document": filename,
+                    "chunk_index": c.index,
+                    "ingest_id": ingest_id,
+                    "hidden": True,
+                }
+                for c in chunks
+            ]
+            try:
+                self.store.upsert(vectors, payloads)
+                self.store.publish(filename, ingest_id)
+            except Exception:
+                # Borrar la nueva es seguro se aplicara o no publish antes del error: la anterior
+                # sigue visible. Si este borrado tambien falla, lo que quede de la nueva esta
+                # oculto o, si publish llego a aplicarse, es la version que se sirve.
+                with contextlib.suppress(Exception):
+                    self.store.delete_by_document(filename, ingest_id=ingest_id)
+                raise
+            try:
+                self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
+            except VectorStoreError as exc:
+                # La ingesta si se ha hecho: la busqueda ya prefiere la nueva y lo que queda de
+                # la anterior lo borra la siguiente ingesta del documento.
+                logger.warning("No se pudo borrar la version anterior de %s: %s", filename, exc)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
 
