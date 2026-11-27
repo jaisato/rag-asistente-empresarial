@@ -38,6 +38,8 @@ class VectorStore(Protocol):
         keep_ingest_id: str | None = None,
     ) -> None: ...
 
+    def publish(self, document: str, ingest_id: str) -> None: ...
+
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]: ...
 
     def count(self) -> int: ...
@@ -113,10 +115,17 @@ class InMemoryStore:
                 self._payloads.append(payload)
         return ids
 
+    def publish(self, document: str, ingest_id: str) -> None:
+        """Deja `ingest_id` como la unica version visible de `document` (ver QdrantStore)."""
+        for payload in self._payloads:
+            if payload.get("document") == document:
+                payload["hidden"] = payload.get("ingest_id") != ingest_id
+
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
         scored = [
             SearchHit(id=i, score=_cosine(vector, v), text=p.get("text", ""), metadata=p)
             for i, v, p in zip(self._ids, self._vectors, self._payloads, strict=False)
+            if not p.get("hidden")
         ]
         scored.sort(key=lambda h: h.score, reverse=True)
         return scored[:top_k]
@@ -190,10 +199,50 @@ class QdrantStore:
                 )
         return ids
 
+    def publish(self, document: str, ingest_id: str) -> None:
+        """Oculta las demas versiones de `document` y muestra `ingest_id`, en una sola peticion.
+
+        Si no llega a aplicarse, la version anterior sigue siendo la unica visible; las dos a la
+        vez no lo son nunca (se oculta lo anterior antes de mostrar lo nuevo).
+        """
+        from qdrant_client.models import (
+            FieldCondition,
+            Filter,
+            MatchValue,
+            SetPayload,
+            SetPayloadOperation,
+        )
+
+        doc = FieldCondition(key="document", match=MatchValue(value=document))
+        this = FieldCondition(key="ingest_id", match=MatchValue(value=ingest_id))
+        with _qdrant_errors():
+            self._client.batch_update_points(
+                collection_name=self._collection,
+                update_operations=[
+                    SetPayloadOperation(
+                        set_payload=SetPayload(
+                            payload={"hidden": True}, filter=Filter(must=[doc], must_not=[this])
+                        )
+                    ),
+                    SetPayloadOperation(
+                        set_payload=SetPayload(
+                            payload={"hidden": False}, filter=Filter(must=[doc, this])
+                        )
+                    ),
+                ],
+            )
+
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        visible = Filter(must_not=[FieldCondition(key="hidden", match=MatchValue(value=True))])
         with _qdrant_errors():
             result = self._client.query_points(
-                collection_name=self._collection, query=vector, limit=top_k, with_payload=True
+                collection_name=self._collection,
+                query=vector,
+                query_filter=visible,
+                limit=top_k,
+                with_payload=True,
             )
         hits: list[SearchHit] = []
         for point in result.points:

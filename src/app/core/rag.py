@@ -12,7 +12,7 @@ from app.config import Settings
 from app.core.chunking import chunk_text
 from app.core.embeddings import Embedder, build_embedder
 from app.core.llm import LLMClient, build_llm
-from app.core.vectorstore import SearchHit, VectorStore, build_vector_store
+from app.core.vectorstore import SearchHit, VectorStore, VectorStoreError, build_vector_store
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,8 @@ class RagService:
         # Reemplazo sin perder la version anterior: antes se borraban sus chunks y despues se
         # escribian los nuevos, asi que si el upsert fallaba (Qdrant caido, timeout, peticion
         # demasiado grande) el documento desaparecia del indice. Ahora la nueva version se
-        # escribe con su propio ingest_id y la anterior solo se borra cuando esta completa.
+        # escribe oculta con su propio ingest_id, `publish` cambia de version en un solo paso y
+        # la anterior, ya oculta, se borra al final.
         ingest_id = uuid.uuid4().hex
         payloads = [
             {
@@ -74,18 +75,25 @@ class RagService:
                 "document": filename,
                 "chunk_index": c.index,
                 "ingest_id": ingest_id,
+                "hidden": True,
             }
             for c in chunks
         ]
         with self._write_lock:
             try:
                 self.store.upsert(vectors, payloads)
+                self.store.publish(filename, ingest_id)
             except Exception:
                 # Lo que llegara a escribirse de esta version no debe mezclarse con la anterior.
                 with contextlib.suppress(Exception):
                     self.store.delete_by_document(filename, ingest_id=ingest_id)
                 raise
-            self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
+            try:
+                self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
+            except VectorStoreError as exc:
+                # La nueva ya es la unica visible: lo anterior queda oculto y lo borra la
+                # siguiente ingesta del documento. La ingesta si se ha hecho.
+                logger.warning("No se pudo borrar la version anterior de %s: %s", filename, exc)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
 
