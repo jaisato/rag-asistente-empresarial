@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import threading
 import uuid
 from dataclasses import dataclass
 
@@ -48,6 +49,11 @@ class RagService:
         self.store = store
         self.llm = llm
         self.settings = settings
+        # Cada ingesta borra al final todo lo que no es suyo: dos reingestas simultaneas del
+        # mismo documento se borraban la una a la otra y no quedaba ninguna version.
+        # shortcut: solo vale dentro de un proceso (el Dockerfile arranca un unico uvicorn); con
+        # varios workers o replicas habria que borrar solo las versiones anteriores a la propia.
+        self._write_lock = threading.Lock()
 
     def ingest_text(self, filename: str, text: str) -> tuple[str, int]:
         """Trocea, vectoriza e indexa un documento. Devuelve (document_id, n_chunks)."""
@@ -71,14 +77,15 @@ class RagService:
             }
             for c in chunks
         ]
-        try:
-            self.store.upsert(vectors, payloads)
-        except Exception:
-            # Lo que llegara a escribirse de esta version no debe mezclarse con la anterior.
-            with contextlib.suppress(Exception):
-                self.store.delete_by_document(filename, ingest_id=ingest_id)
-            raise
-        self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
+        with self._write_lock:
+            try:
+                self.store.upsert(vectors, payloads)
+            except Exception:
+                # Lo que llegara a escribirse de esta version no debe mezclarse con la anterior.
+                with contextlib.suppress(Exception):
+                    self.store.delete_by_document(filename, ingest_id=ingest_id)
+                raise
+            self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
 

@@ -1,3 +1,6 @@
+import contextlib
+import threading
+
 import pytest
 
 from app.config import Settings
@@ -76,3 +79,31 @@ def test_reingesta_fallida_conserva_la_version_anterior_entera():
     assert rag.store.count() == n_chunks
     assert sorted(p["text"] for p in rag.store._payloads) == antes
     assert "23 dias" in rag.ask("cuantos dias de vacaciones").answer
+
+
+def test_reingestas_simultaneas_del_mismo_documento_no_lo_borran():
+    # Cada reingesta borra al final todo lo que no es suyo: si las dos escribian antes de que
+    # ninguna borrase, cada una se llevaba la version de la otra y el documento desaparecia.
+    rag = _service()
+    _, n_chunks = rag.ingest_text("vacaciones.md", DOC)
+    escrito = threading.Barrier(2, timeout=0.5)
+    upsert = rag.store.upsert
+
+    def upsert_y_espera(vectors, payloads):
+        ids = upsert(vectors, payloads)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            escrito.wait()  # sin el cerrojo, las dos ingestas llegan aqui antes de borrar
+        return ids
+
+    rag.store.upsert = upsert_y_espera
+    hilos = [
+        threading.Thread(target=rag.ingest_text, args=("vacaciones.md", DOC.replace("23", dias)))
+        for dias in ("24", "25")
+    ]
+    for hilo in hilos:
+        hilo.start()
+    for hilo in hilos:
+        hilo.join()
+
+    assert rag.store.count() == n_chunks
+    assert len({p["ingest_id"] for p in rag.store._payloads}) == 1
