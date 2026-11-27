@@ -40,6 +40,8 @@ class VectorStore(Protocol):
 
     def publish(self, document: str, ingest_id: str) -> None: ...
 
+    def is_visible(self, document: str, ingest_id: str) -> bool: ...
+
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]: ...
 
     def count(self) -> int: ...
@@ -120,6 +122,14 @@ class InMemoryStore:
         for payload in self._payloads:
             if payload.get("document") == document:
                 payload["hidden"] = payload.get("ingest_id") != ingest_id
+
+    def is_visible(self, document: str, ingest_id: str) -> bool:
+        return any(
+            p.get("document") == document
+            and p.get("ingest_id") == ingest_id
+            and not p.get("hidden")
+            for p in self._payloads
+        )
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
         scored = [
@@ -231,6 +241,23 @@ class QdrantStore:
                     ),
                 ],
             )
+
+    def is_visible(self, document: str, ingest_id: str) -> bool:
+        """Si la version `ingest_id` de `document` es la que se ve (publish aplicado)."""
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        flt = Filter(
+            must=[
+                FieldCondition(key="document", match=MatchValue(value=document)),
+                FieldCondition(key="ingest_id", match=MatchValue(value=ingest_id)),
+            ],
+            must_not=[FieldCondition(key="hidden", match=MatchValue(value=True))],
+        )
+        with _qdrant_errors():
+            found = self._client.count(
+                collection_name=self._collection, count_filter=flt, exact=True
+            )
+        return found.count > 0
 
     def search(self, vector: list[float], top_k: int) -> list[SearchHit]:
         from qdrant_client.models import FieldCondition, Filter, MatchValue

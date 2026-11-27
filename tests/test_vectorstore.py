@@ -90,6 +90,12 @@ class _FakeQdrantClient:
         self.query_filters.append(query_filter)
         return SimpleNamespace(points=[])
 
+    def count(self, collection_name, count_filter, exact):
+        from types import SimpleNamespace
+
+        self.query_filters.append(count_filter)
+        return SimpleNamespace(count=3)
+
     def upsert(self, collection_name, points):
         if self.fail_on_call is not None and len(self.upserts) == self.fail_on_call:
             from qdrant_client.http.exceptions import ResponseHandlingException
@@ -153,4 +159,18 @@ def test_qdrant_publish_en_una_peticion_y_busqueda_sin_lo_oculto():
 
     store.search([0.1, 0.2], top_k=3)
     (flt,) = client.query_filters
+    assert _condiciones(flt.must_not) == [("hidden", True)]
+
+
+def test_is_visible_mira_la_version_sin_ocultar():
+    store = InMemoryStore()
+    store.upsert([[1.0, 0.0]], [{**_payload("a.md", 0, "v2"), "hidden": True}])
+    assert not store.is_visible("a.md", "v2")
+    store.publish("a.md", "v2")
+    assert store.is_visible("a.md", "v2") and not store.is_visible("b.md", "v2")
+
+    client = _FakeQdrantClient()
+    assert _qdrant_store(client).is_visible("a.md", "v2")
+    (flt,) = client.query_filters
+    assert _condiciones(flt.must) == [("document", "a.md"), ("ingest_id", "v2")]
     assert _condiciones(flt.must_not) == [("hidden", True)]

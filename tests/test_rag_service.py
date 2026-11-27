@@ -110,8 +110,9 @@ def test_reingestas_simultaneas_del_mismo_documento_no_lo_borran():
 
 
 class _StoreQueCae(InMemoryStore):
-    """Falla en las operaciones de `caidas`: "publish", "limpieza" (borrar lo anterior) o
-    "rollback" (borrar lo que se escribio de la version nueva)."""
+    """Falla en las operaciones de `caidas`: "publish", "publish_aplicado" (se aplica y luego
+    da error, como un timeout de la respuesta), "lectura" (is_visible), "limpieza" (borrar lo
+    anterior) o "rollback" (borrar lo que se escribio de la version nueva)."""
 
     caidas: frozenset = frozenset()
 
@@ -119,6 +120,13 @@ class _StoreQueCae(InMemoryStore):
         if "publish" in self.caidas:
             raise VectorStoreError("Qdrant: ResponseHandlingException")
         super().publish(document, ingest_id)
+        if "publish_aplicado" in self.caidas:
+            raise VectorStoreError("Qdrant: ResponseHandlingException")
+
+    def is_visible(self, document, ingest_id):
+        if "lectura" in self.caidas:
+            raise VectorStoreError("Qdrant: ResponseHandlingException")
+        return super().is_visible(document, ingest_id)
 
     def delete_by_document(self, document, *, ingest_id=None, keep_ingest_id=None):
         if ("limpieza" if keep_ingest_id else "rollback") in self.caidas:
@@ -163,3 +171,24 @@ def test_si_falla_el_cambio_de_version_sigue_visible_solo_la_anterior(caidas):
 
     assert _versiones_visibles(rag) == ({anterior}, n_chunks)
     assert "23 dias" in rag.ask("cuantos dias de vacaciones").answer
+
+
+def test_publish_aplicado_con_error_en_la_respuesta_deja_la_nueva_y_no_es_503():
+    # Un timeout de la respuesta con publish ya aplicado: antes se borraba la version nueva
+    # cuando la anterior ya estaba oculta, y el documento desaparecia del indice.
+    rag, anterior, n_chunks = _dos_versiones({"publish_aplicado"})
+    rag.ingest_text("vacaciones.md", DOC.replace("23", "25"))  # la ingesta si se ha hecho
+
+    visibles, n_hits = _versiones_visibles(rag)
+    assert anterior not in visibles and len(visibles) == 1 and n_hits == n_chunks
+    assert "25 dias" in rag.ask("cuantos dias de vacaciones").answer
+    assert rag.store.count() == n_chunks  # y la anterior se borra
+
+
+def test_publish_aplicado_sin_poder_leer_el_estado_es_503_con_una_sola_version_visible():
+    rag, _, n_chunks = _dos_versiones({"publish_aplicado", "lectura"})
+    with pytest.raises(VectorStoreError):
+        rag.ingest_text("vacaciones.md", DOC.replace("23", "25"))
+
+    visibles, n_hits = _versiones_visibles(rag)
+    assert len(visibles) == 1 and n_hits == n_chunks

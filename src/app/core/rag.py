@@ -84,10 +84,17 @@ class RagService:
                 self.store.upsert(vectors, payloads)
                 self.store.publish(filename, ingest_id)
             except Exception:
-                # Lo que llegara a escribirse de esta version no debe mezclarse con la anterior.
-                with contextlib.suppress(Exception):
-                    self.store.delete_by_document(filename, ingest_id=ingest_id)
-                raise
+                # Un error no prueba que publish no se aplicara (timeout, conexion cortada tras
+                # aplicarlo): se lee que version quedo visible en vez de suponerlo.
+                published = self._published(filename, ingest_id)
+                if published is None:
+                    raise  # sin poder leerlo no se toca nada: sigue visible una sola version
+                if not published:
+                    # Sigue visible la anterior; lo escrito de la nueva esta oculto y sobra.
+                    with contextlib.suppress(Exception):
+                        self.store.delete_by_document(filename, ingest_id=ingest_id)
+                    raise
+                logger.warning("publish de %s dio error pero se aplico", filename)
             try:
                 self.store.delete_by_document(filename, keep_ingest_id=ingest_id)
             except VectorStoreError as exc:
@@ -96,6 +103,13 @@ class RagService:
                 logger.warning("No se pudo borrar la version anterior de %s: %s", filename, exc)
         logger.info("Documento indexado: %s (%d chunks)", filename, len(chunks))
         return document_id, len(chunks)
+
+    def _published(self, filename: str, ingest_id: str) -> bool | None:
+        """Si la version nueva es la visible; None si el almacen tampoco responde a eso."""
+        try:
+            return self.store.is_visible(filename, ingest_id)
+        except Exception:
+            return None
 
     def ask(self, question: str, top_k: int | None = None) -> RagAnswer:
         k = top_k or self.settings.top_k
