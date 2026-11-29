@@ -1,5 +1,7 @@
 import io
 
+import pytest
+
 
 def test_health(client):
     resp = client.get("/health")
@@ -79,6 +81,27 @@ def test_ingest_pdf_extrae_texto(client):
     resp = client.post("/ingest", files={"file": ("comite.pdf", io.BytesIO(pdf))})
     assert resp.status_code == 201
     assert resp.json()["chunks_indexed"] == 1
+
+
+@pytest.mark.parametrize("algoritmo", ["AES-128", "AES-256"])
+def test_ingest_pdf_con_permisos_restringidos_se_indexa(client, algoritmo):
+    """Cifrado AES con contrasena de usuario vacia (solo restringe imprimir o copiar).
+
+    Sin cryptography, pypdf lanzaba DependencyError, que no es un PyPdfError: 500.
+    """
+    from pypdf import PdfReader, PdfWriter
+
+    original = _pdf_con_texto("El comite de seguridad se reune cada martes")
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(original)))
+    writer.encrypt(user_password="", owner_password="propietario", algorithm=algoritmo)
+    cifrado = io.BytesIO()
+    writer.write(cifrado)
+
+    resp = client.post("/ingest", files={"file": ("restringido.pdf", cifrado.getvalue())})
+    assert resp.status_code == 201
+    assert resp.json()["chunks_indexed"] == 1
+    ask = client.post("/ask", json={"question": "cuando se reune el comite de seguridad"})
+    assert "martes" in ask.json()["answer"]
 
 
 def test_ingest_pdf_corrupto_422(client):
