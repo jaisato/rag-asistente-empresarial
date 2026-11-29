@@ -8,10 +8,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-TAG="${TAG:-latest}"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
+# El TAG de quien llama (el workflow, un despliegue o un rollback a mano) manda sobre el
+# del .env: .env.example trae TAG=latest y, al cargarlo despues, cada despliegue acababa
+# en "latest", .last_tag guardaba "latest" y ningun rollback volvia a la version anterior.
+REQUESTED_TAG="${TAG:-}"
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
+TAG="${REQUESTED_TAG:-${TAG:-latest}}"
 export TAG
 
 PREV="$(cat .last_tag 2>/dev/null || echo '')"
