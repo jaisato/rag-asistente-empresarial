@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
 
   qdrant:
-    image: qdrant/qdrant:v1.12.4
+    image: qdrant/qdrant:v1.12.6
     ports:
       # Qdrant no pide credenciales por defecto: publicarlo en 0.0.0.0 deja el
       # indice completo (y su API de borrado) a la vista de toda la red local.
