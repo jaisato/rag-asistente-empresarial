@@ -10,6 +10,9 @@ httpx>=0.27,<1.0
 python-multipart>=0.0.31
 # pypdf 7.x endurece el parseo de PDF no fiables (memoria/trabajo de xref streams, imagenes
 # inline, page labels...); esos arreglos no llegan a la 6.x. /ingest parsea PDF de usuarios.
-pypdf>=7.1.1,<8.0
+# El extra crypto trae cryptography: sin ella pypdf no descifra AES, y un PDF con permisos
+# restringidos (contrasena de usuario vacia, lo habitual en documentacion corporativa) no
+# se podia indexar.
+pypdf[crypto]>=7.1.1,<8.0
 qdrant-client>=1.12,<2.0
 fastembed>=0.3.6,<1.0

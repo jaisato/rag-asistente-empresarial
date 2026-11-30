@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Script de despliegue ejecutado EN el VPS por GitHub Actions (o a mano).
-# Uso:  TAG=v1.0.0 ./deploy/scripts/deploy.sh
+# Uso:  TAG=1.0.0 ./deploy/scripts/deploy.sh   (tag de la imagen: el de git sin la "v")
 # Estrategia: pull de la nueva imagen -> up -d -> verificacion -> limpieza.
 # El tag anterior queda registrado en .last_tag para poder hacer rollback.
 # =============================================================================
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-TAG="${TAG:-latest}"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
+# El TAG de quien llama (el workflow, un despliegue o un rollback a mano) manda sobre el
+# del .env: .env.example trae TAG=latest y, al cargarlo despues, cada despliegue acababa
+# en "latest", .last_tag guardaba "latest" y ningun rollback volvia a la version anterior.
+# readonly: un .env que definiera REQUESTED_TAG aborta el script en vez de cambiar el tag.
+readonly REQUESTED_TAG="${TAG:-}"
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
+TAG="${REQUESTED_TAG:-${TAG:-latest}}"
 export TAG
 
 PREV="$(cat .last_tag 2>/dev/null || echo '')"

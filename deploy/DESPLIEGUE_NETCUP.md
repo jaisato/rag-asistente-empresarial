@@ -120,7 +120,7 @@ Configura en *Settings -> Secrets and variables -> Actions*:
 | Accion              | Comando                                                                 |
 |---------------------|-------------------------------------------------------------------------|
 | Desplegar version   | `git tag v1.2.0 && git push --tags` (todo lo demas es automatico)       |
-| Despliegue manual   | `TAG=v1.2.0 ./deploy/scripts/deploy.sh` en `/opt/rag-asistente-empresarial`           |
+| Despliegue manual   | `TAG=1.2.0 ./deploy/scripts/deploy.sh` en `/opt/rag-asistente-empresarial` (tag de la imagen: el de git sin la `v`) |
 | Rollback            | `TAG=$(cat .last_tag) ./deploy/scripts/deploy.sh`                       |
 | Logs                | `docker compose -f docker-compose.prod.yml logs -f --tail 100`          |
 | Estado              | `docker compose -f docker-compose.prod.yml ps`                          |

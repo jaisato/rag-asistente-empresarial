@@ -28,7 +28,7 @@ services:
         limits: { memory: 2g }
 
   qdrant:
-    image: qdrant/qdrant:v1.12.4
+    image: qdrant/qdrant:v1.12.6
     volumes:
       - qdrant-data:/qdrant/storage
     restart: unless-stopped

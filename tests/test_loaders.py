@@ -1,4 +1,5 @@
 import pytest
+from pypdf.errors import DependencyError
 
 from app.core.loaders import DocumentParseError, extract_text
 
@@ -27,6 +28,29 @@ def test_pdf_con_error_no_envuelto_por_pypdf_es_parse_error(monkeypatch):
 
     monkeypatch.setattr(pypdf, "PdfReader", _Roto)
     with pytest.raises(DocumentParseError, match="KeyError"):
+        extract_text("roto.pdf", b"%PDF-1.4")
+
+
+@pytest.mark.parametrize(
+    "excepcion",
+    [
+        # No heredan de PyPdfError ni estaban en la lista de antes: acababan en un 500.
+        DependencyError,  # falta cryptography (AES), jbig2dec, brotli...
+        NotImplementedError,  # cifrado V=... o filtro que pypdf no implementa
+        AssertionError,
+        ZeroDivisionError,
+    ],
+    ids=lambda exc: exc.__name__,
+)
+def test_pdf_con_cualquier_fallo_del_parser_es_parse_error(monkeypatch, excepcion):
+    pypdf = pytest.importorskip("pypdf")
+
+    class _Roto:
+        def __init__(self, *_args, **_kwargs):
+            raise excepcion("fallo del parser")
+
+    monkeypatch.setattr(pypdf, "PdfReader", _Roto)
+    with pytest.raises(DocumentParseError, match=excepcion.__name__):
         extract_text("roto.pdf", b"%PDF-1.4")
 
 

@@ -81,9 +81,13 @@ def _extract_pdf(content: bytes) -> str:
         pages = [page.extract_text() or "" for page in reader.pages]
     except PyPdfError as exc:  # PDF corrupto, truncado o cifrado
         raise DocumentParseError(f"PDF no valido o ilegible: {exc}") from exc
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError) as exc:
-        # pypdf no envuelve todos sus fallos con un PDF malformado (diccionarios
-        # sin la clave esperada, tipos inesperados, referencias circulares...):
-        # sin esto un fichero de un usuario acababa en un 500 en vez de un 422.
+    except Exception as exc:
+        # pypdf no envuelve todos sus fallos con un PDF malformado o no soportado:
+        # KeyError/TypeError/RecursionError de diccionarios rotos, NotImplementedError
+        # de un cifrado o filtro que no implementa, AssertionError, ZeroDivisionError...
+        # y DependencyError (no hereda de PyPdfError) si falta una dependencia opcional,
+        # como cryptography para los PDF cifrados con AES. La lista cerrada de antes
+        # dejaba escapar esos casos como un 500: cualquier fallo del parser con el
+        # fichero de un usuario es un 422.
         raise DocumentParseError(f"PDF no valido o ilegible ({type(exc).__name__})") from exc
     return "\n\n".join(pages)
