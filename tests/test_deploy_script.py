@@ -97,3 +97,17 @@ def test_un_despliegue_fallido_vuelve_al_tag_anterior(despliegue):
         "TAG=v1.1.0 compose -f docker-compose.prod.yml up -d",
     ]
     assert (proyecto / ".last_tag").read_text(encoding="utf-8").strip() == "v1.1.0"
+
+
+def test_el_env_no_puede_cambiar_el_tag_pedido(despliegue):
+    # REQUESTED_TAG es la variable interna de deploy.sh: un .env que la definiera
+    # desplegaba su valor en lugar del tag pedido. Ahora el script aborta sin tocar Docker.
+    proyecto, ejecutar = despliegue
+    with (proyecto / ".env").open("a", encoding="utf-8") as env:
+        env.write("\nREQUESTED_TAG=v6.6.6\n")
+
+    resultado, llamadas = ejecutar(tag="v1.2.0")
+
+    assert resultado.returncode != 0
+    assert llamadas == []
+    assert not (proyecto / ".last_tag").exists()
