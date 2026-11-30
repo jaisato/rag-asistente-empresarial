@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # Script de despliegue ejecutado EN el VPS por GitHub Actions (o a mano).
-# Uso:  TAG=v1.0.0 ./deploy/scripts/deploy.sh
+# Uso:  TAG=1.0.0 ./deploy/scripts/deploy.sh   (tag de la imagen: el de git sin la "v")
 # Estrategia: pull de la nueva imagen -> up -d -> verificacion -> limpieza.
 # El tag anterior queda registrado en .last_tag para poder hacer rollback.
 # =============================================================================
