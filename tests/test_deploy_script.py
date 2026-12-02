@@ -1,9 +1,13 @@
-"""deploy/scripts/deploy.sh con `docker` y `curl` falsos: que tag despliega y cual registra."""
+"""deploy/scripts/deploy.sh con `docker` y `curl` falsos: que tag despliega y cual registra.
+
+Y el paso de deploy.yml que lo llama por ssh: que tag de imagen le pasa.
+"""
 
 import os
 import shutil
 import stat
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -111,3 +115,60 @@ def test_el_env_no_puede_cambiar_el_tag_pedido(despliegue):
     assert resultado.returncode != 0
     assert llamadas == []
     assert not (proyecto / ".last_tag").exists()
+
+
+def _paso_de_despliegue(tmp_path, version):
+    """Ejecuta el `run` del paso «Desplegar en el VPS» de deploy.yml con un `ssh` falso."""
+    if shutil.which("bash") is None:
+        pytest.skip("hace falta bash")
+    workflow = (REPO / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    run = workflow.split("- name: Desplegar en el VPS", 1)[1].split("run: |\n", 1)[1]
+    script = textwrap.dedent(run.split("\n      - name:", 1)[0])
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _ejecutable(bin_dir / "ssh", '#!/usr/bin/env bash\necho "$*" >> "$SSH_LOG"\n')
+    log = tmp_path / "ssh.log"
+    log.write_text("", encoding="utf-8")
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "SSH_LOG": str(log),
+        "VERSION": version,
+        "DEPLOY_TARGET": "deploy@vps",
+    }
+    # Como el runner de GitHub: bash --noprofile --norc -eo pipefail.
+    resultado = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return resultado, log.read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize(
+    ("pedido", "imagen"),
+    [
+        # La imagen se publica sin la "v" del tag de git (type=semver,pattern={{version}}):
+        # con "v1.2.0" escrito a mano se pedia :v1.2.0, que no existe en GHCR.
+        ("v1.2.0", "1.2.0"),
+        ("v1.2.0-rc.1", "1.2.0-rc.1"),
+        ("1.2.0", "1.2.0"),
+        ("latest", "latest"),
+        ("sha-0a1b2c3", "sha-0a1b2c3"),
+    ],
+)
+def test_el_workflow_pide_la_imagen_sin_la_v_del_tag_de_git(tmp_path, pedido, imagen):
+    resultado, llamadas = _paso_de_despliegue(tmp_path, pedido)
+
+    assert resultado.returncode == 0, resultado.stderr
+    assert len(llamadas) == 1
+    assert llamadas[0].endswith(f"&& TAG={imagen} ./deploy/scripts/deploy.sh")
+
+
+def test_el_workflow_sigue_rechazando_lo_que_no_es_un_tag_de_imagen(tmp_path):
+    resultado, llamadas = _paso_de_despliegue(tmp_path, "v1.2.0; reboot")
+
+    assert resultado.returncode == 1
+    assert llamadas == []

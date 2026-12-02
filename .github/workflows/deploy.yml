@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag de imagen a desplegar (p. ej. v1.0.0)"
+        description: "Tag de imagen a desplegar (p. ej. 1.0.0: el tag de git sin la v)"
         required: false
         default: "latest"
 
@@ -104,6 +104,10 @@ jobs:
           VERSION: ${{ github.event.inputs.tag || needs.build-push.outputs.version }}
           DEPLOY_TARGET: ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}
         run: |
+          # La imagen se publica sin la "v" del tag de git (type=semver,pattern={{version}}):
+          # un "v1.0.0" escrito a mano pedia :v1.0.0, que no existe, y el pull fallaba en el VPS.
+          # Se normaliza como en el push de tag (v1.0.0 -> 1.0.0); deploy.sh dice el tag que despliega.
+          if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then VERSION="${VERSION#v}"; fi
           if ! [[ "$VERSION" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "Tag de imagen no valido: $VERSION" >&2
             exit 1
