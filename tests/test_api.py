@@ -306,3 +306,16 @@ def test_almacen_vectorial_caido_es_503_y_no_500(client):
     assert resp.json()["detail"] == "El almacen vectorial no esta disponible"
     assert client.post("/ask", json={"question": "que dice el documento"}).status_code == 503
     assert client.get("/stats").status_code == 503
+
+
+def test_ingest_de_un_txt_utf16_se_puede_consultar(client):
+    texto = "La política de teletrabajo permite dos días de trabajo remoto por semana."
+    resp = client.post(
+        "/ingest", files={"file": ("teletrabajo.txt", io.BytesIO(texto.encode("utf-16")))}
+    )
+    assert resp.status_code == 201
+    resp = client.post("/ask", json={"question": "cuantos días de teletrabajo hay"})
+    assert resp.status_code == 200
+    # Antes se indexaba «ÿþL\x00a\x00 \x00p\x00o\x00l\x00í\x00...» y no se encontraba nada.
+    assert "dos días de trabajo remoto" in resp.json()["answer"]
+    assert "\x00" not in resp.json()["sources"][0]["snippet"]

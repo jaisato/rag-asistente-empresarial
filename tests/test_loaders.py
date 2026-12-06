@@ -67,3 +67,11 @@ def test_txt_con_bom_utf8_y_un_byte_invalido_sigue_siendo_utf8():
     # Con tantos bytes invalidos como caracteres no ASCII validos caia a cp1252 pese
     # al BOM: «ï»¿El aÃ±o empieza en enero.ÿ» (mojibake y el BOM a la vista).
     assert extract_text("doc.txt", contenido) == "El año empieza en enero.\ufffd"
+
+
+@pytest.mark.parametrize("codificacion", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_txt_utf16_con_o_sin_bom_se_lee_como_texto(codificacion):
+    texto = "Política de teletrabajo: dos días por semana y señal de la compañía."
+    # utf-16 lleva BOM (Bloc de notas "Unicode", Out-File de PowerShell 5); las otras no.
+    # Antes se leia como Windows-1252: «ÿþP\x00o\x00l\x00í\x00t\x00...».
+    assert extract_text("politica.txt", texto.encode(codificacion)) == texto

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import io
 from pathlib import Path
 
@@ -42,8 +43,32 @@ def extract_text(filename: str, content: bytes) -> str:
     raise unsupported_error(filename)
 
 
+def _utf16_encoding(content: bytes) -> str | None:
+    """Codificacion UTF-16 de `content` si lo es, o None.
+
+    Con BOM (Bloc de notas "Unicode", `Out-File` de PowerShell 5, exportaciones de
+    Excel a "Texto Unicode") se usa la marca. Sin BOM (iconv, .NET, SQL Server) se
+    reconoce por los NUL: en texto de alfabeto latino el byte alto de casi todos los
+    caracteres es 0, y ni UTF-8 ni Windows-1252 llevan NUL en un texto.
+    shortcut: sin BOM solo se detecta texto de alfabeto latino; otros necesitan la marca.
+    """
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    sample = content[:4096]
+    pairs = len(sample) // 2
+    for high, encoding in ((1, "utf-16-le"), (0, "utf-16-be")):
+        if sample[high::2].count(0) > pairs // 2 and sample[1 - high :: 2].count(0) * 10 < pairs:
+            return encoding
+    return None
+
+
 def _decode_text(content: bytes) -> str:
-    """UTF-8 (con o sin BOM) y, si no lo es, Windows-1252.
+    """UTF-16 (con o sin BOM), UTF-8 (con o sin BOM) y, si no lo es, Windows-1252.
+
+    Un UTF-16 se leia como Windows-1252: cada caracter salia seguido de un NUL
+    («P\\x00o\\x00l\\x00í\\x00...», con «ÿþ» delante si llevaba BOM). Ese texto se
+    indexaba tal cual, la busqueda no encontraba nada en el y el snippet de las
+    fuentes salia ilegible.
 
     Con `decode("utf-8", errors="replace")` un .txt guardado en Windows-1252 /
     Latin-1 -lo habitual en documentos internos antiguos en espanol- perdia cada
@@ -58,6 +83,9 @@ def _decode_text(content: bytes) -> str:
     caracteres no ASCII validos no superan a los invalidos, salvo que el fichero
     empiece por el BOM de UTF-8: esa marca lo declara UTF-8 y no se reinterpreta.
     """
+    utf16 = _utf16_encoding(content)
+    if utf16 is not None:
+        return content.decode(utf16, errors="replace")
     try:
         return content.decode("utf-8-sig")
     except UnicodeDecodeError:
