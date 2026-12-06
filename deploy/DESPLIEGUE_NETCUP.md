@@ -91,7 +91,9 @@ ssh deploy@10.8.0.1            # ya dentro de la VPN
 sudo mkdir -p /opt/rag-asistente-empresarial && sudo chown deploy:deploy /opt/rag-asistente-empresarial
 git clone https://github.com/<tu_usuario>/rag-asistente-empresarial.git /opt/rag-asistente-empresarial   # o scp del repo
 cd /opt/rag-asistente-empresarial
-cp .env.example .env           # revisa y completa valores (GITHUB_OWNER, secretos...)
+cp .env.example .env           # revisa y completa valores (GITHUB_OWNER, VPN_BIND_IP...)
+# RAG_API_KEY es obligatoria y viene vacia: sin ella docker-compose.prod.yml no arranca
+sed -i "s/^RAG_API_KEY=.*/RAG_API_KEY=$(openssl rand -hex 32)/" .env
 TAG=latest ./deploy/scripts/deploy.sh
 ```
 

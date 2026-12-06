@@ -132,7 +132,7 @@ Resumen del flujo (guía completa paso a paso en [`deploy/DESPLIEGUE_NETCUP.md`]
 1. **Aprovisionar el VPS una vez**: `bash deploy/scripts/setup-vps.sh` (Docker, `ufw` con solo SSH+WireGuard expuestos, `fail2ban`, usuario `deploy`, servidor WireGuard `wg0` en `10.8.0.1/24`).
 2. **Dar de alta peers de la VPN** (tu portátil y el runner de CI) en `wg0.conf`.
 3. **Login GHCR en el VPS**: `echo $PAT | docker login ghcr.io -u <usuario> --password-stdin` (scope `read:packages`).
-4. **Primera instalación**: clonar el repo en `/opt/rag-asistente-empresarial`, `cp .env.example .env` y `TAG=latest ./deploy/scripts/deploy.sh`.
+4. **Primera instalación**: clonar el repo en `/opt/rag-asistente-empresarial`, `cp .env.example .env`, definir en él `RAG_API_KEY` (p. ej. `openssl rand -hex 32`; sin ella el stack de producción no arranca) y `TAG=latest ./deploy/scripts/deploy.sh`.
 5. **Configurar secretos** en GitHub: `WG_CONFIG`, `DEPLOY_HOST` (IP VPN, p. ej. `10.8.0.1`), `DEPLOY_USER`, `DEPLOY_SSH_KEY`.
 6. **Desplegar**: `git tag v1.0.0 && git push --tags`. Rollback: `TAG=$(cat .last_tag) ./deploy/scripts/deploy.sh`.
 
