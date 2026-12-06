@@ -73,7 +73,7 @@ curl -X POST http://localhost:8000/ask \
   -d '{"question": "¿Cuántos días presenciales exige la política de teletrabajo?"}'
 ```
 
-El nombre con el que se indexa cada documento es su ruta relativa al directorio (`rrhh/readme.md`): esa ruta es su identidad en el índice, así que volver a ingerirlo reemplaza sus chunks (también si la versión nueva tiene menos) y dos ficheros homónimos de carpetas distintas no se pisan. Por la API (`POST /ingest`) la identidad es el `filename` que envíes.
+El nombre con el que se indexa cada documento es su ruta relativa al directorio (`rrhh/readme.md`): esa ruta es su identidad en el índice, así que volver a ingerirlo reemplaza sus chunks (también si la versión nueva tiene menos) y dos ficheros homónimos de carpetas distintas no se pisan. Por la API (`POST /ingest`) la identidad es el `filename` que envíes. Si la API rechaza un fichero por su contenido (413, 415 o 422: tamaño, formato o PDF ilegible), el script lo indica y sigue con el resto, y termina con error si alguno no se indexó; un fallo que afecta a todos (API key, Qdrant caído) lo corta.
 
 Respuesta (ejemplo):
 
