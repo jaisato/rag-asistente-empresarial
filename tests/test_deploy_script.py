@@ -172,3 +172,12 @@ def test_el_workflow_sigue_rechazando_lo_que_no_es_un_tag_de_imagen(tmp_path):
 
     assert resultado.returncode == 1
     assert llamadas == []
+
+
+def test_env_example_no_trae_una_api_key_utilizable():
+    # Con un valor de ejemplo, `cp .env.example .env` pasaba ${RAG_API_KEY:?} en
+    # docker-compose.prod.yml y la API de produccion quedaba protegida por una clave
+    # publica (la del repositorio). Vacia, Compose no arranca hasta que se define.
+    lineas = (REPO / ".env.example").read_text(encoding="utf-8").splitlines()
+    valores = [linea.split("=", 1)[1] for linea in lineas if linea.startswith("RAG_API_KEY=")]
+    assert valores == [""]
